@@ -18,6 +18,8 @@ import {
   messageText,
   ok,
   protocols,
+  errorToString,
+  type Result,
   type ExecutionModel,
   type TrajectoryMode,
   type TrajectoryModelResult,
@@ -26,13 +28,15 @@ import {
 import {
   createSession,
   hasHistoryItems,
+  findMessageIndex,
+  MISSING_EDIT_TARGET,
   HistoryNode,
-  overwriteLlmIrNode,
-  endpointModelJson,
   HistoryItem,
   type NonEmptyHistoryItems,
   rewindActiveHistoryPath,
   updateActiveHistoryPath,
+  overwriteLlmIrNode,
+  endpointModelJson,
   Session,
   SessionNotFoundError,
 } from "./session-history/index.ts";
@@ -82,6 +86,7 @@ export type LiveTrajectory = {
   instance: Trajectory<typeof octoAgent, Backend>;
   exitController: AbortController;
   finished: Promise<void>;
+  replaceUserMessage: (target: UserMessage, replacement: UserMessage) => Promise<MessageEditResult>;
 };
 
 export type BootEnv = {
@@ -124,10 +129,25 @@ export function userMessageContent(query: string, images?: ImageInfo[]): UserMes
   ];
 }
 
-// Maps each trajectory IR to its persisted history node, so we can find it later.
-const irNodeMap = new WeakMap<OctoIR, HistoryNode>();
+function messageDraft(content: UserMessage["content"]) {
+  return {
+    query: content
+      .filter(part => part.type === "text")
+      .map(part => part.content)
+      .join(""),
+    attachedImages: content.filter(part => part.type === "image").map(part => part.image),
+  };
+}
 
 const PREVIEW_CHARS = 200;
+
+type PendingRewind = {
+  target: UserMessage;
+  previousDraft: { query: string; attachedImages: ImageInfo[] };
+  replacement: UserMessage | null;
+};
+
+type MessageEditResult = Result<"sent" | "cancelled", string>;
 
 export type UiState = {
   isMenuOpen: boolean;
@@ -145,6 +165,7 @@ export type UiState = {
   byteCount: number;
   query: string;
   attachedImages: ImageInfo[];
+  pendingRewind: PendingRewind | null;
   inputResetNonce: number;
   sessionHydrationNonce: number;
   whitelistState: Set<string>;
@@ -161,7 +182,10 @@ export type UiState = {
   closeMenu: () => void;
   setModelOverride: (m: ModelConfig) => void;
   setQuery: (query: string) => void;
-  addAttachedImage: (image: ImageInfo) => void;
+  beginMessageEdit: (target: UserMessage) => Result<void, string>;
+  cancelMessageEdit: () => Result<void, string>;
+  sendMessageEdit: (query: string, images: ImageInfo[]) => Promise<MessageEditResult>;
+  addAttachedImage: (image: ImageInfo, expectedInputResetNonce: number) => void;
   removeLastAttachedImage: () => void;
   clearAttachedImages: () => void;
   setUnchained: (unchained: boolean) => void;
@@ -254,13 +278,15 @@ export const useAppStore = create<UiState>((set, get) => {
     config: Config;
     transport: Transport;
     protocol: protocols.Protocol<Backend>;
+    start: { reason: "open" } | { reason: "edit"; previousRun: Promise<void> };
   }): LiveTrajectory => {
-    const { history, config, transport, protocol } = args;
+    const { history, config, transport, protocol, start } = args;
     const exitController = new AbortController();
     const throttle = throttledBuffer<Partial<UiState>>(300, set);
     let responseByteCount = 0;
     let compactionByteCount = 0;
     let rewindInterruptedTurn = false;
+    let editInterruption: ReturnType<typeof Promise.withResolvers<void>> | null = null;
 
     const currentLiveMode = () => {
       const mode = get().sessionMode;
@@ -299,14 +325,10 @@ export const useAppStore = create<UiState>((set, get) => {
       if (!hasHistoryItems(items)) return;
       const sessionMode = currentLiveMode();
       if (!sessionMode) return;
-      const previous = get().history;
-      const updated = appendAndPersistHistory(sessionMode, previous, items, currentModel());
-      set({ ...updated, inflightResponse: null });
       // One database transaction for the entire commit; retain every IR's node identity
       // for rewinds and subsequent nested-trajectory overwrites.
-      for (const node of updated.history.slice(previous.length)) {
-        if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
-      }
+      const updated = appendAndPersistHistory(sessionMode, get().history, items, currentModel());
+      set({ ...updated, inflightResponse: null });
     };
 
     const countTokens: ExecutionModel<Backend>["countTokens"] = async irs =>
@@ -418,6 +440,10 @@ export const useAppStore = create<UiState>((set, get) => {
       }),
       handler: {
         modeChange: ({ mode }) => {
+          if (!mode.control.running) {
+            editInterruption?.resolve();
+            editInterruption = null;
+          }
           if (!isCurrent()) return;
           throttle.flush();
           set(state => {
@@ -441,8 +467,9 @@ export const useAppStore = create<UiState>((set, get) => {
           if (mode.mode === "ready-for-request") get().notifyReadyForInput(config);
           if (rewindInterruptedTurn && mode.root && mode.mode === "ready-for-request") {
             rewindInterruptedTurn = false;
+            const { query, attachedImages, pendingRewind } = get();
             // Veto only: a draft typed since the event cancels the rewind, never triggers it.
-            if (get().query.trim() === "") {
+            if (pendingRewind == null && query.trim() === "" && attachedImages.length === 0) {
               const [tail, prev] = instance.meaningfulTailIR();
               if (tail?.role === "interrupted-by-user" && prev?.role === "user") {
                 void mode.control.rewindTo(prev);
@@ -458,19 +485,18 @@ export const useAppStore = create<UiState>((set, get) => {
               insertIrs(event.irs);
             } else {
               const trajectory = event.scope.toplevelSubagentIR;
-              const node = irNodeMap.get(trajectory);
-              if (node == null) {
+              const { history } = get();
+              const index = findMessageIndex(history, trajectory);
+              if (index < 0) {
                 insertIrs([trajectory]);
               } else {
+                const node = history[index];
                 const overwritten = overwriteLlmIrNode(node.nodeId, trajectory);
                 if (!overwritten.success) throw new Error(overwritten.error);
                 const updated: HistoryNode = { ...node, type: "llm-ir", ir: trajectory };
-                irNodeMap.set(trajectory, updated);
-                set(state => ({
-                  history: state.history.map(item =>
-                    item.nodeId === node.nodeId ? updated : item,
-                  ),
-                }));
+                const updatedHistory = history.slice();
+                updatedHistory[index] = updated;
+                set({ history: updatedHistory });
               }
             }
           } catch (e) {
@@ -480,7 +506,7 @@ export const useAppStore = create<UiState>((set, get) => {
         },
         rewind: ({ removed, content }) => {
           const sessionMode = currentLiveMode();
-          if (!sessionMode) return;
+          if (!sessionMode || exitController.signal.aborted) return;
           if (removed.length > 0) {
             const rewindDraft = (state: UiState) => {
               const textParts = content?.filter(part => part.type === "text") || [];
@@ -492,12 +518,12 @@ export const useAppStore = create<UiState>((set, get) => {
               };
             };
             try {
-              const first = irNodeMap.get(removed[0]);
-              if (first == null) throw new Error("rewind target is missing from history");
               const currentHistory = get().history;
-              const firstDiscardedIndex = currentHistory.findIndex(
-                node => node.nodeId === first.nodeId,
-              );
+              const firstDiscardedIndex = findMessageIndex(currentHistory, removed[0]);
+              if (firstDiscardedIndex < 0) {
+                get().notify(MISSING_EDIT_TARGET);
+                return;
+              }
               // Moving the active path retains the old branch without resurrecting it on reload.
               const [session, history] = rewindActiveHistoryPath({
                 session: sessionMode.session,
@@ -507,15 +533,16 @@ export const useAppStore = create<UiState>((set, get) => {
               set(state => ({
                 sessionMode: { ...sessionMode, session },
                 history,
-                ...rewindDraft(state),
+                ...(state.pendingRewind == null ? rewindDraft(state) : {}),
               }));
             } catch (e) {
               if (!handlePersistenceError(e)) throw e;
-              set(rewindDraft);
+              set(state => (state.pendingRewind == null ? rewindDraft(state) : {}));
             }
             return;
           }
           set(state => {
+            if (state.pendingRewind != null) return {};
             const textPart = content?.find(part => part.type === "text");
             return { query: textPart?.content ?? "", inputResetNonce: state.inputResetNonce + 1 };
           });
@@ -538,10 +565,16 @@ export const useAppStore = create<UiState>((set, get) => {
         },
         interrupted: ({ droppedSteering }) => {
           if (!isCurrent()) return;
+          const { pendingRewind, query, attachedImages } = get();
           // Latch the rewind veto at the moment of interruption; the rewind fires when the
           // loop parks, and nothing later can re-arm it. Salvaged steering lands in the
           // draft below, which keeps the interrupted turn instead of rolling it back.
-          rewindInterruptedTurn = droppedSteering.length === 0 && get().query.trim() === "";
+          rewindInterruptedTurn =
+            editInterruption == null &&
+            pendingRewind == null &&
+            droppedSteering.length === 0 &&
+            query.trim() === "" &&
+            attachedImages.length === 0;
           if (droppedSteering.length === 0) return;
           set(state => {
             const texts: string[] = [];
@@ -554,8 +587,14 @@ export const useAppStore = create<UiState>((set, get) => {
             }
             // The salvaged queue precedes any in-progress draft, so the draft is appended
             // to it rather than clobbered.
-            const query = [texts.join("\n"), state.query].filter(part => part !== "").join("\n");
-            return { query, attachedImages: [...images, ...state.attachedImages] };
+            const draft = state.pendingRewind?.previousDraft ?? state;
+            const restoredDraft = {
+              query: [texts.join("\n"), draft.query].filter(part => part !== "").join("\n"),
+              attachedImages: [...images, ...draft.attachedImages],
+            };
+            return state.pendingRewind == null
+              ? restoredDraft
+              : { pendingRewind: { ...state.pendingRewind, previousDraft: restoredDraft } };
           });
         },
         responseProgress: ({ root, payload: event }) => {
@@ -615,10 +654,74 @@ export const useAppStore = create<UiState>((set, get) => {
     return {
       instance,
       exitController,
+      replaceUserMessage: async (target, replacement) => {
+        const { control } = instance.mode;
+        if (control.running) {
+          if (findMessageIndex(get().history, target) < 0) return err(MISSING_EDIT_TARGET);
+          const stopped = editInterruption ?? Promise.withResolvers<void>();
+          if (editInterruption == null) {
+            editInterruption = stopped;
+            void control.interrupt();
+          }
+          await stopped.promise;
+        }
+        const { sessionMode: current, pendingRewind, history } = get();
+        if (
+          pendingRewind?.replacement !== replacement ||
+          current.mode !== "live" ||
+          current.trajectory.instance !== instance ||
+          exitController.signal.aborted
+        )
+          return ok("cancelled");
+        const firstDiscardedIndex = findMessageIndex(history, target);
+        if (firstDiscardedIndex < 0 || current.session.metadata.sessionId == null) {
+          return err(MISSING_EDIT_TARGET);
+        }
+        let edited;
+        try {
+          edited = updateActiveHistoryPath({
+            session: current.session,
+            history,
+            firstDiscardedIndex,
+            itemsToInsert: [{ type: "llm-ir", ir: replacement }],
+            modelJson: serializeModelJson(currentModel()),
+          });
+        } catch (error) {
+          return err(`Could not save the edit: ${errorToString(error)}`);
+        }
+        const [session, editedHistory] = edited;
+        exitController.abort();
+        const trajectory = createTrajectory({
+          history: editedHistory,
+          config: current.config,
+          transport,
+          protocol,
+          start: { reason: "edit", previousRun: current.trajectory.finished },
+        });
+        set(state => ({
+          sessionMode: {
+            ...current,
+            session,
+            trajectory,
+            liveMode: { trajectoryMode: trajectory.instance.mode, permissionUi: { type: "idle" } },
+          },
+          history: editedHistory,
+          inflightResponse: null,
+          queuedSteering: [],
+          byteCount: 0,
+          ...pendingRewind.previousDraft,
+          pendingRewind: null,
+          inputResetNonce: state.inputResetNonce + 1,
+        }));
+        return ok("sent");
+      },
       finished: (async () => {
         try {
-          const control = instance.mode.control;
-          if (control.running) await control.interrupt();
+          if (start.reason === "edit") await start.previousRun;
+          else {
+            const control = instance.mode.control;
+            if (control.running) await control.interrupt();
+          }
           await instance.run();
         } catch (e) {
           logger.log.error(e);
@@ -645,14 +748,12 @@ export const useAppStore = create<UiState>((set, get) => {
     // Canary builds fail loudly on any remaining pairing violation: after repair, any dangling
     // tool output is an unknown bug we want to hear about rather than resume around.
     if (process.env["CANARY_OCTO"] === "1") assertToolCallPairing(repairedHistory);
-    for (const node of repairedHistory) {
-      if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
-    }
     const trajectory = createTrajectory({
       history: repairedHistory,
       config: args.config,
       transport: args.transport,
       protocol: args.protocol ?? (run as protocols.Protocol<Backend>),
+      start: { reason: "open" },
     });
     set(state => ({
       sessionMode: makeLive({
@@ -667,6 +768,8 @@ export const useAppStore = create<UiState>((set, get) => {
       inflightResponse: null,
       queuedSteering: [],
       byteCount: 0,
+      ...state.pendingRewind?.previousDraft,
+      pendingRewind: null,
       inputResetNonce: state.inputResetNonce + 1,
       sessionHydrationNonce: state.sessionHydrationNonce + 1,
       sessionAutoNotify: false,
@@ -728,6 +831,7 @@ export const useAppStore = create<UiState>((set, get) => {
     byteCount: 0,
     query: "",
     attachedImages: [],
+    pendingRewind: null,
     inputResetNonce: 0,
     sessionHydrationNonce: 0,
     whitelistState: new Set<string>(),
@@ -798,8 +902,66 @@ export const useAppStore = create<UiState>((set, get) => {
       set({ query });
     },
 
-    addAttachedImage: image => {
-      set(state => ({ attachedImages: [...state.attachedImages, image] }));
+    beginMessageEdit: target => {
+      const state = get();
+      if (state.sessionMode.mode !== "live") return err("This conversation cannot be edited.");
+      if (state.pendingRewind != null) return err("Another message is already being edited.");
+      const { trajectory } = state.sessionMode;
+      if (trajectory.exitController.signal.aborted) return err("This conversation has stopped.");
+      if (findMessageIndex(state.history, target) < 0) return err(MISSING_EDIT_TARGET);
+      set({
+        pendingRewind: {
+          target,
+          replacement: null,
+          previousDraft: { query: state.query, attachedImages: state.attachedImages },
+        },
+        ...messageDraft(target.content),
+        inputResetNonce: state.inputResetNonce + 1,
+      });
+      return ok(undefined);
+    },
+
+    cancelMessageEdit: () => {
+      const { pendingRewind, inputResetNonce, history, sessionMode } = get();
+      if (pendingRewind == null) return ok(undefined);
+      if (sessionMode.mode !== "live" || findMessageIndex(history, pendingRewind.target) < 0) {
+        set({ pendingRewind: null, inputResetNonce: inputResetNonce + 1 });
+        return err(`${MISSING_EDIT_TARGET} Your draft has been kept.`);
+      }
+      set({
+        pendingRewind: null,
+        ...pendingRewind.previousDraft,
+        inputResetNonce: inputResetNonce + 1,
+      });
+      return ok(undefined);
+    },
+
+    sendMessageEdit: async (query, images) => {
+      const { pendingRewind, sessionMode } = get();
+      if (pendingRewind == null || sessionMode.mode !== "live") {
+        return err("The message edit is no longer active. Your draft has been kept.");
+      }
+      if (pendingRewind.replacement != null) return err("This message edit is already being sent.");
+      const trajectory = sessionMode.trajectory;
+      const replacement: UserMessage = { role: "user", content: userMessageContent(query, images) };
+      set({ pendingRewind: { ...pendingRewind, replacement } });
+      const result = await trajectory.replaceUserMessage(pendingRewind.target, replacement);
+      if (!result.success) {
+        set(state =>
+          state.pendingRewind?.replacement === replacement
+            ? { pendingRewind: { ...state.pendingRewind, replacement: null } }
+            : state,
+        );
+      }
+      return result;
+    },
+
+    addAttachedImage: (image, expectedInputResetNonce) => {
+      set(state =>
+        state.inputResetNonce === expectedInputResetNonce
+          ? { attachedImages: [...state.attachedImages, image] }
+          : state,
+      );
     },
 
     removeLastAttachedImage: () => {
