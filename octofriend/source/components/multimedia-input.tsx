@@ -69,7 +69,6 @@ export const MultimediaInput = (props: Props) => {
   const handleSubmit = useCallback(() => {
     if (props.value.trim() || props.attachedImages.length > 0) {
       props.onSubmit(props.value, props.attachedImages);
-      props.clearAttachedImages();
       setErrorMessages([]);
     }
   }, [props]);

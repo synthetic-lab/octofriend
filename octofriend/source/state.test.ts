@@ -13,7 +13,12 @@ import {
 import type { Config } from "./config.ts";
 import { db } from "./db/db.ts";
 import type { HistoryItem, HistoryNode } from "./session-history/index.ts";
-import { createSession, loadSession, rewriteHistoryTail } from "./session-history/index.ts";
+import {
+  createSession,
+  listSessions,
+  loadSession,
+  rewriteHistoryTail,
+} from "./session-history/index.ts";
 import { serializeModelJson } from "./session-history/model-json.ts";
 import type { OctoPermissionControl } from "./octo-permissions.ts";
 import {
@@ -31,6 +36,8 @@ import {
   type Agent,
   type AssistantMessage,
   type LoweredIR,
+  type ImageInfo,
+  type UserMessage,
   type OwnToolRegistry,
   type Result,
   type TrajectoryMode,
@@ -103,6 +110,7 @@ afterEach(async () => {
     isMenuOpen: false,
     query: "",
     attachedImages: [],
+    pendingRewind: null,
     whitelistState: new Set<string>(),
     unchained: false,
   });
@@ -419,6 +427,485 @@ function sessionError(error: unknown): never {
 }
 
 /* Tests */
+
+describe("message editing", () => {
+  it.each(["responding", "payment-error"] as const)(
+    "sends an edit while a child is in %s without continuing its old parent turn",
+    async childMode => {
+      const release = Promise.withResolvers<void>();
+      const task = { task: "inspect" };
+      const { session, protocolCalls } = await bootSession([
+        () =>
+          okResult(
+            assistantMessage({
+              toolCalls: [
+                {
+                  type: "tool-call",
+                  name: "explore",
+                  toolCallId: "child",
+                  original: task,
+                  parsed: task,
+                },
+                shellCall("pending", "echo superseded"),
+              ],
+            }),
+          ),
+        async onTokens => {
+          if (childMode === "payment-error") {
+            return err({
+              type: "payment-error",
+              requestError: "Insufficient credit",
+              curl: "curl",
+              headers: new Headers(),
+            });
+          }
+          await onTokens("Thinking", "reasoning");
+          await release.promise;
+          return okResult(assistantMessage({ content: "Superseded answer" }));
+        },
+        plain("Edited answer"),
+      ]);
+      try {
+        await respond("Original question");
+        await waitFor(() => {
+          const mode = currentLive()?.liveMode.trajectoryMode;
+          return (
+            mode?.mode === childMode &&
+            !mode.root &&
+            (mode.mode !== "responding" || mode.receivedTokens)
+          );
+        });
+        const target = useAppStore.getState().history[0];
+        if (target.type !== "llm-ir" || target.ir.role !== "user")
+          throw new Error("Expected the root question");
+        expect(useAppStore.getState().beginMessageEdit(target.ir).success).toBe(true);
+        const submitted = useAppStore.getState().sendMessageEdit("Edited question", []);
+        release.resolve();
+        expect((await submitted).success).toBe(true);
+        await waitTrajectoryMode("ready-for-request");
+
+        expect(protocolCalls).toHaveLength(3);
+        expect(protocolCalls[2].irs).toMatchObject([
+          { role: "user", content: [{ type: "text", content: "Edited question" }] },
+        ]);
+        expect(historyRoles()).toEqual(["user", ...assistantSnapshot]);
+        const sessionId = session.metadata.sessionId ?? sessionError("Missing session id");
+        expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+      } finally {
+        release.resolve();
+      }
+    },
+  );
+
+  it("lets the response and queued steering continue when an edit is opened and cancelled", async () => {
+    const target: UserMessage = { role: "user", content: [{ type: "text", content: "Original" }] };
+    const finishResponse = deferred();
+    const { session, protocolCalls } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Original answer" }) },
+      ],
+      [
+        async onTokens => {
+          await onTokens("Partial follow-up", "content");
+          await finishResponse.promise;
+          return okResult(assistantMessage({ content: "Completed follow-up" }));
+        },
+        plain("Steering answer"),
+      ],
+    );
+    try {
+      await respond("Follow-up");
+      const responding = await waitTrajectoryMode("responding");
+      await responding.control.enqueueSteering([{ type: "text", content: "Queued draft" }]);
+      useAppStore.getState().setQuery("Unsent draft");
+      expect(useAppStore.getState().beginMessageEdit(target).success).toBe(true);
+      expect(useAppStore.getState().query).toBe("Original");
+      expect(useAppStore.getState().cancelMessageEdit().success).toBe(true);
+      expect(useAppStore.getState().query).toBe("Unsent draft");
+      expect(useAppStore.getState().queuedSteering).toHaveLength(1);
+      finishResponse.resolve();
+      await waitFor(() => protocolCalls.length === 2);
+      await waitTrajectoryMode("ready-for-request");
+      expect(protocolCalls[1].irs).toContainEqual(
+        expect.objectContaining({ role: "assistant", content: "Completed follow-up" }),
+      );
+      const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+      expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+    } finally {
+      finishResponse.resolve();
+    }
+  });
+
+  it("keeps history and a newer edit when a submission is cancelled during interruption", async () => {
+    const target: UserMessage = {
+      role: "user",
+      content: [{ type: "text", content: "Original question" }],
+    };
+    const finishAbort = deferred();
+    const { session } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Original answer" }) },
+      ],
+      [
+        async onTokens => {
+          await onTokens("Thinking", "reasoning");
+          await finishAbort.promise;
+          return okResult(assistantMessage({ content: "Unreached" }));
+        },
+      ],
+    );
+    try {
+      await respond("Follow-up");
+      await waitTrajectoryMode("responding");
+      useAppStore.getState().beginMessageEdit(target);
+      const sending = useAppStore.getState().sendMessageEdit("Earlier changes", []);
+      useAppStore.getState().cancelMessageEdit();
+      useAppStore.getState().beginMessageEdit(target);
+      useAppStore.getState().setQuery("Newer changes");
+      finishAbort.resolve();
+      expect(await sending).toMatchObject({ success: true, data: "cancelled" });
+      await waitTrajectoryMode("ready-for-request");
+
+      expect(historyRoles()).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "request-snapshot-begin",
+        "interrupted-by-user",
+        "request-snapshot-end",
+      ]);
+      expect(useAppStore.getState().pendingRewind?.target).toBe(target);
+      expect(useAppStore.getState().query).toBe("Newer changes");
+      const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+      expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+    } finally {
+      finishAbort.resolve();
+    }
+  });
+
+  it("preserves an image-only edit started while an earlier interruption is finishing", async () => {
+    const finishAbort = Promise.withResolvers<void>();
+    const image: ImageInfo = {
+      mimeType: "image/png",
+      base64Data: "aW1hZ2U=",
+      dataUrl: "data:image/png;base64,aW1hZ2U=",
+      filePath: "/tmp/original.png",
+      sizeBytes: 5,
+    };
+    const { session } = await bootSession([
+      async onTokens => {
+        await onTokens("Thinking", "reasoning");
+        await finishAbort.promise;
+        return okResult(assistantMessage({ content: "Unreached answer" }));
+      },
+    ]);
+    try {
+      const ready = await waitTrajectoryMode("ready-for-request");
+      await ready.control.enqueueSteering([{ type: "image", image }]);
+      const responding = await waitTrajectoryMode("responding");
+      await responding.control.interrupt();
+      const target = currentLive()?.trajectory.instance.messages[0];
+      if (target?.role !== "user") throw new Error("Expected the image-only user message");
+      useAppStore.getState().beginMessageEdit(target);
+      finishAbort.resolve();
+      await waitTrajectoryMode("ready-for-request");
+
+      expect(useAppStore.getState().pendingRewind?.target).toBe(target);
+      expect(useAppStore.getState().query).toBe("");
+      expect(useAppStore.getState().attachedImages).toEqual([image]);
+      expect(useAppStore.getState().history[0]).toMatchObject({ type: "llm-ir", ir: target });
+      const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+      expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+    } finally {
+      finishAbort.resolve();
+    }
+  });
+
+  it("keeps the conversation intact until sending and restores the draft when cancelled", async () => {
+    const image: ImageInfo = {
+      mimeType: "image/png",
+      base64Data: "aW1hZ2U=",
+      dataUrl: "data:image/png;base64,aW1hZ2U=",
+      filePath: "/tmp/original.png",
+      sizeBytes: 5,
+    };
+    const target: UserMessage = {
+      role: "user",
+      content: [
+        { type: "text", content: "Original\n" },
+        { type: "image", image },
+        { type: "text", content: "question" },
+      ],
+    };
+    const { session, nodes, protocolCalls } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Original answer" }) },
+      ],
+      [],
+    );
+    const previousImage = { ...image, filePath: "/tmp/draft.png" };
+    const originalDraft = useAppStore.getState();
+    useAppStore.getState().setQuery("Unsent draft");
+    originalDraft.addAttachedImage(previousImage, originalDraft.inputResetNonce);
+    useAppStore.getState().beginMessageEdit(target);
+    originalDraft.addAttachedImage(previousImage, originalDraft.inputResetNonce);
+    const editingDraft = useAppStore.getState();
+
+    expect(useAppStore.getState().query).toBe("Original\nquestion");
+    expect(useAppStore.getState().attachedImages).toEqual([image]);
+    expect(useAppStore.getState().history).toEqual(nodes);
+    const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+    expect(loadSession(sessionId)?.history).toEqual(nodes);
+
+    useAppStore.getState().setQuery("Edited question");
+    useAppStore.getState().clearAttachedImages();
+    editingDraft.addAttachedImage(previousImage, editingDraft.inputResetNonce);
+    expect(useAppStore.getState().attachedImages).toEqual([previousImage]);
+    expect(loadSession(sessionId)?.history).toEqual(nodes);
+
+    useAppStore.getState().cancelMessageEdit();
+    editingDraft.addAttachedImage(image, editingDraft.inputResetNonce);
+    originalDraft.addAttachedImage(image, originalDraft.inputResetNonce);
+    expect(useAppStore.getState().query).toBe("Unsent draft");
+    expect(useAppStore.getState().attachedImages).toEqual([previousImage]);
+    expect(useAppStore.getState().pendingRewind).toBeNull();
+    expect(useAppStore.getState().history).toEqual(nodes);
+    expect(loadSession(sessionId)?.history).toEqual(nodes);
+    expect(protocolCalls).toHaveLength(0);
+  });
+
+  it.each([0, 4])(
+    "replaces message %i and its descendants in the trajectory and persisted session",
+    async index => {
+      const { session, protocolCalls } = await bootSession([
+        plain("First answer"),
+        plain("Second answer"),
+        plain("Third answer"),
+        plain("Edited answer"),
+      ]);
+      await waitForNextTurn(() => respond("First"));
+      await waitForNextTurn(() => respond("Second"));
+      useAppStore.getState().notify("Later notification");
+      await waitForNextTurn(() => respond("Third"));
+      const nodes = useAppStore.getState().history;
+      const target = nodes.at(index);
+      if (target?.type !== "llm-ir" || target.ir.role !== "user") {
+        throw new Error("Expected the user message to edit");
+      }
+      const image: ImageInfo = {
+        mimeType: "image/png",
+        base64Data: "aW1hZ2U=",
+        dataUrl: "data:image/png;base64,aW1hZ2U=",
+        filePath: "/tmp/edited.png",
+        sizeBytes: 5,
+      };
+      useAppStore.getState().beginMessageEdit(target.ir);
+      await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("", [image]));
+
+      expect(useAppStore.getState().history.slice(0, index)).toEqual(nodes.slice(0, index));
+      expect(useAppStore.getState().history).toHaveLength(index + 4);
+      expect(useAppStore.getState().pendingRewind).toBeNull();
+      expect(useAppStore.getState().query).toBe("");
+      expect(useAppStore.getState().attachedImages).toEqual([]);
+      expect(protocolCalls).toHaveLength(4);
+      expect(protocolCalls[3].irs).toHaveLength(index === 0 ? 1 : 3);
+      expect(protocolCalls[3].irs.at(-1)).toMatchObject({
+        role: "user",
+        content: [
+          { type: "text", content: "" },
+          { type: "image", image },
+        ],
+      });
+      const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+      expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+      expect(listSessions(process.cwd()).find(row => row.sessionId === sessionId)?.preview).toBe(
+        index === 0 ? null : "First",
+      );
+    },
+  );
+
+  it("cancels an edit when switching sessions and ignores a stale message target", async () => {
+    const target: UserMessage = {
+      role: "user",
+      content: [{ type: "text", content: "Old session" }],
+    };
+    const { session, nodes } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Old answer" }) },
+      ],
+      [],
+    );
+    useAppStore.getState().setQuery("Unsent draft");
+    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().setQuery("Edited question");
+    await bootSession([]);
+    expect(useAppStore.getState().beginMessageEdit(target).success).toBe(false);
+    expect((await useAppStore.getState().sendMessageEdit("Edited question", [])).success).toBe(
+      false,
+    );
+
+    expect(useAppStore.getState().pendingRewind).toBeNull();
+    expect(useAppStore.getState().query).toBe("Unsent draft");
+    expect(useAppStore.getState().history).toEqual([]);
+    const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+    expect(loadSession(sessionId)?.history).toEqual(nodes);
+  });
+
+  it("rejects an edit absent from the transcript without changing the draft", async () => {
+    const target: UserMessage = {
+      role: "user",
+      content: [{ type: "text", content: "Original question" }],
+    };
+    const { session, nodes, protocolCalls } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Original answer" }) },
+      ],
+      [],
+    );
+    const history = nodes.slice(1);
+    useAppStore.setState({ history, query: "Unsent draft" });
+
+    const result = useAppStore.getState().beginMessageEdit(target);
+
+    expect(result).toMatchObject({ success: false, error: expect.any(String) });
+    expect(useAppStore.getState().pendingRewind).toBeNull();
+    expect(useAppStore.getState().query).toBe("Unsent draft");
+    expect(useAppStore.getState().history).toEqual(history);
+    expect(protocolCalls).toHaveLength(0);
+    const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+    expect(loadSession(sessionId)?.history).toEqual(nodes);
+  });
+
+  it("keeps the edited draft when another rewind removes its target", async () => {
+    const target: UserMessage = { role: "user", content: [{ type: "text", content: "Original" }] };
+    const { nodes } = await hydrateSession(
+      [
+        { type: "notification", content: "Retained" },
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Answer" }) },
+      ],
+      [],
+    );
+    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().setQuery("My changes");
+    const ready = await waitTrajectoryMode("ready-for-request");
+    await ready.control.rewindTo(target);
+
+    expect((await useAppStore.getState().sendMessageEdit("My changes", [])).success).toBe(false);
+    expect(useAppStore.getState().query).toBe("My changes");
+    expect(useAppStore.getState().cancelMessageEdit()).toMatchObject({
+      success: false,
+      error: expect.stringContaining("draft has been kept"),
+    });
+    expect(useAppStore.getState().history).toEqual(nodes.slice(0, 1));
+    expect(useAppStore.getState().query).toBe("My changes");
+  });
+
+  it("keeps both saved branches when another writer has added a reply under the edit target", async () => {
+    const target: UserMessage = { role: "user", content: [{ type: "text", content: "Question" }] };
+    const { session, nodes } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "First answer" }) },
+      ],
+      [plain("Edited answer")],
+    );
+    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().setQuery("Edited question");
+    const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+    const other = loadSession(sessionId) ?? sessionError("Could not load session");
+    const retained = other.history.slice(0, 1);
+    rewriteHistoryTail({
+      session: other.session,
+      history: retained,
+      from: retained.length,
+      itemsToInsert: [{ type: "llm-ir", ir: assistantMessage({ content: "Other answer" }) }],
+      modelJson: testModelJson,
+    });
+
+    await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("Edited question", []));
+    expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+    expect(dbLlmIrCount(sessionId, "Other answer")).toBe(1);
+    expect(
+      db()
+        .select({ id: treeNodes.id })
+        .from(treeNodes)
+        .where(eq(treeNodes.id, nodes[1].nodeId))
+        .get(),
+    ).toEqual({ id: nodes[1].nodeId });
+  });
+
+  it("retains a paused error and its edited draft when persistence fails, then allows a retry", async () => {
+    const target: UserMessage = {
+      role: "user",
+      content: [{ type: "text", content: "Original question" }],
+    };
+    const paymentError = { role: "payment-error", requestError: "Insufficient credit" } as const;
+    const { session, nodes, protocolCalls } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: paymentError },
+      ],
+      [plain("Edited answer")],
+    );
+    const image: ImageInfo = {
+      mimeType: "image/png",
+      base64Data: "aW1hZ2U=",
+      dataUrl: "data:image/png;base64,aW1hZ2U=",
+      filePath: "/tmp/edited.png",
+      sizeBytes: 5,
+    };
+    const draftImage = { ...image, filePath: "/tmp/draft.png" };
+    useAppStore.setState({ query: "Unsent draft", attachedImages: [draftImage] });
+    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.setState({ query: "Edited question", attachedImages: [image] });
+    db().run(`CREATE TEMP TRIGGER reject_edited_message BEFORE INSERT ON tree_nodes
+      BEGIN SELECT RAISE(ABORT, 'Cannot insert edited message'); END`);
+    try {
+      const result = await useAppStore.getState().sendMessageEdit("Edited question", [image]);
+      expect(result).toMatchObject({
+        success: false,
+        error: expect.stringContaining("Cannot insert edited message"),
+      });
+    } finally {
+      db().run("DROP TRIGGER reject_edited_message");
+    }
+
+    expect(useAppStore.getState().query).toBe("Edited question");
+    expect(useAppStore.getState().attachedImages).toEqual([image]);
+    expect(useAppStore.getState().pendingRewind).toMatchObject({
+      target,
+      replacement: null,
+      previousDraft: { query: "Unsent draft" },
+    });
+    expect(useAppStore.getState().history).toEqual(nodes);
+    expect(currentLive()?.trajectory.instance.messages).toEqual([target, paymentError]);
+    expect(currentLive()?.liveMode.trajectoryMode.mode).toBe("payment-error");
+    expect(protocolCalls).toHaveLength(0);
+    const sessionId = session.metadata.sessionId ?? sessionError("No session id");
+    expect(loadSession(sessionId)?.history).toEqual(nodes);
+
+    await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("Edited question", [image]));
+    expect(useAppStore.getState()).toMatchObject({
+      query: "Unsent draft",
+      attachedImages: [draftImage],
+    });
+    expect(protocolCalls).toHaveLength(1);
+    expect(protocolCalls[0].irs[0]).toMatchObject({
+      role: "user",
+      content: [
+        { type: "text", content: "Edited question" },
+        { type: "image", image },
+      ],
+    });
+    expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+  });
+});
 
 describe("boot and response mirror", () => {
   it("boots a session, runs a response, and persists history exactly once", async () => {

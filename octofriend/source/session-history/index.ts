@@ -35,6 +35,16 @@ export type HistoryNode = HistoryItem & {
   modelJson: string | null;
 };
 
+export const MISSING_EDIT_TARGET = "The message is no longer in this conversation.";
+
+export function findMessageIndex(history: readonly HistoryNode[], message: OctoIR): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const node = history[i];
+    if (node.type === "llm-ir" && node.ir === message) return i;
+  }
+  return -1;
+}
+
 export type SessionMetadata = {
   sessionId: string | null;
   cwd: string;
