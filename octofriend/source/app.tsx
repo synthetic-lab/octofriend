@@ -73,9 +73,9 @@ import {
 } from "./state.ts";
 import type { octoAgent, OctoIR } from "./ir/octo-ir.ts";
 import {
-  findMessageIndex,
   MISSING_EDIT_TARGET,
   type HistoryNode,
+  type UserMessageNode,
 } from "./session-history/index.ts";
 import { tryDeserializeModelJson } from "./session-history/model-json.ts";
 import { Octo } from "./components/octo.tsx";
@@ -272,7 +272,7 @@ function AppContent({
     }
   }, [isKeyboardScrollActive, keyboardScrollTime]);
   const [currConfig, setCurrConfig] = useState(config);
-  const [messageActionsTarget, setMessageActionsTarget] = useState<UserMessage | null>(null);
+  const [messageActionsTarget, setMessageActionsTarget] = useState<UserMessageNode | null>(null);
   const closeMessageActions = useCallback(() => setMessageActionsTarget(null), []);
   const {
     history,
@@ -287,7 +287,8 @@ function AppContent({
     query,
     queuedSteering,
     unchained,
-    editTarget,
+    isEditingMessage,
+    editTargetNodeId,
   } = useAppStore(
     useShallow(state => ({
       history: state.history,
@@ -302,7 +303,8 @@ function AppContent({
       query: state.query,
       queuedSteering: state.queuedSteering,
       unchained: state.unchained,
-      editTarget: state.pendingRewind?.target,
+      isEditingMessage: state.messageEdit != null,
+      editTargetNodeId: state.messageEdit?.targetNodeId ?? null,
     })),
   );
   const [tempNotification, setTempNotification] = useState<string | null>(
@@ -367,16 +369,9 @@ function AppContent({
   const trajectoryMode = liveMirror?.trajectoryMode ?? null;
   const permissionUiType = liveMirror?.permissionUi.type ?? null;
   const canEditMessage =
-    trajectoryMode != null &&
-    trajectoryMode.mode !== "aborted" &&
-    editTarget == null &&
-    !isMenuOpen;
+    trajectoryMode != null && trajectoryMode.mode !== "aborted" && !isEditingMessage && !isMenuOpen;
   const openMessageActions = canEditMessage ? setMessageActionsTarget : null;
   useEffect(closeMessageActions, [closeMessageActions, sessionHydrationNonce, canEditMessage]);
-  const editIndex = useMemo(
-    () => (editTarget == null ? -1 : findMessageIndex(history, editTarget)),
-    [history, editTarget],
-  );
   useLayoutEffect(() => {
     scrollTranscriptToBottom();
   }, [
@@ -480,12 +475,12 @@ function AppContent({
                               <TranscriptHistory
                                 rootRef={transcriptRef}
                                 history={history}
-                                editIndex={editIndex}
+                                editTargetNodeId={editTargetNodeId}
                                 trajectory={sessionMode.trajectory.instance}
                                 trajectoryMode={trajectoryMode}
                                 onMessageActions={openMessageActions}
                               />
-                              {editTarget == null &&
+                              {!isEditingMessage &&
                                 (trajectoryMode?.mode === "responding" ||
                                   trajectoryMode?.mode === "compacting") &&
                                 inflightResponse != null &&
@@ -496,7 +491,7 @@ function AppContent({
                                     onMessageActions={null}
                                   />
                                 )}
-                              {editTarget == null &&
+                              {!isEditingMessage &&
                                 liveMirror != null &&
                                 liveMirror.trajectoryMode.root &&
                                 isToolTrajectoryMode(liveMirror.trajectoryMode) && (
@@ -523,9 +518,10 @@ function AppContent({
                             </TerminalFlex>
                           </TerminalFlex>
                         </TerminalFlex>
-                        {editTarget != null && editIndex < 0 && (
-                          <Span style={{ color: "red" }}>{MISSING_EDIT_TARGET}</Span>
-                        )}
+                        {editTargetNodeId != null &&
+                          !history.some(node => node.nodeId === editTargetNodeId) && (
+                            <Span style={{ color: "red" }}>{MISSING_EDIT_TARGET}</Span>
+                          )}
                         {sessionMode.mode === "lost" ? (
                           <SessionLostScreen
                             sessionId={sessionMode.sessionId}
@@ -570,20 +566,22 @@ function AppContent({
 function TranscriptHistory({
   rootRef,
   history,
-  editIndex,
+  editTargetNodeId,
   trajectory,
   trajectoryMode,
   onMessageActions,
 }: {
   rootRef: React.RefObject<DivElement | null>;
   history: readonly HistoryNode[];
-  editIndex: number;
+  editTargetNodeId: number | null;
   trajectory: LiveTrajectory["instance"];
   trajectoryMode: TrajectoryMode<typeof octoAgent> | null;
-  onMessageActions: ((message: UserMessage) => void) | null;
+  onMessageActions: ((message: UserMessageNode) => void) | null;
 }) {
   const { staticHistory, liveHistory } = useMemo(() => {
-    const visibleHistory = editIndex < 0 ? history : history.slice(0, editIndex);
+    const editTargetIndex =
+      editTargetNodeId == null ? -1 : history.findIndex(node => node.nodeId === editTargetNodeId);
+    const visibleHistory = editTargetIndex < 0 ? history : history.slice(0, editTargetIndex);
     // An active subagent is already in history, and notifications can follow it. Leave
     // that entire suffix outside the fixed-height virtualizer without reordering it.
     const firstDynamic = visibleHistory.findIndex(
@@ -597,7 +595,7 @@ function TranscriptHistory({
       staticHistory: visibleHistory.slice(0, split),
       liveHistory: visibleHistory.slice(split),
     };
-  }, [history, editIndex, trajectory, trajectoryMode]);
+  }, [history, editTargetNodeId, trajectory, trajectoryMode]);
 
   return (
     <>
@@ -682,7 +680,7 @@ function BottomBar({
   }, [tempNotification]);
   const unchained = useUnchained();
   const queuedSteering = useAppStore(state => state.queuedSteering);
-  const isEditingMessage = useAppStore(state => state.pendingRewind != null);
+  const isEditingMessage = useAppStore(state => state.messageEdit != null);
   const showMenuHint = !isWorkingMode(liveMode.trajectoryMode, liveMode.permissionUi);
   const hudCollapsed = isHudCollapsed(liveMode);
   const hudLayout = useHudLayout(syntheticModels);
@@ -945,7 +943,7 @@ function BottomBarContent({
     addAttachedImage,
     removeLastAttachedImage,
     clearAttachedImages,
-    pendingRewind,
+    messageEdit,
     cancelMessageEdit,
     sendMessageEdit,
   } = useAppStore(
@@ -958,7 +956,7 @@ function BottomBarContent({
       addAttachedImage: state.addAttachedImage,
       removeLastAttachedImage: state.removeLastAttachedImage,
       clearAttachedImages: state.clearAttachedImages,
-      pendingRewind: state.pendingRewind,
+      messageEdit: state.messageEdit,
       cancelMessageEdit: state.cancelMessageEdit,
       sendMessageEdit: state.sendMessageEdit,
     })),
@@ -966,7 +964,7 @@ function BottomBarContent({
 
   const { inputMode, setVimMode, inputSubmitted } = useInputMode({
     vimEnabled: !!config.vimEmulation?.enabled,
-    inputAvailable: pendingRewind != null || inputFieldAvailable(trajectoryMode, permissionUi),
+    inputAvailable: messageEdit != null || inputFieldAvailable(trajectoryMode, permissionUi),
     inputResetNonce,
   });
   const handleImageAttach = useCallback(
@@ -974,7 +972,7 @@ function BottomBarContent({
     [addAttachedImage, inputResetNonce],
   );
   useCtrlC(() => {
-    if (inputMode.kind === "vim" || pendingRewind?.replacement != null) return;
+    if (inputMode.kind === "vim" || messageEdit?.replacement != null) return;
     setQuery("");
   });
   useKeyboard(event => {
@@ -985,7 +983,7 @@ function BottomBarContent({
         setVimMode("NORMAL");
         return;
       }
-      if (pendingRewind != null) {
+      if (messageEdit != null) {
         event.preventDefault();
         const result = cancelMessageEdit();
         if (!result.success) showToast(<Span style={{ color: "red" }}>{result.error}</Span>);
@@ -1021,7 +1019,7 @@ function BottomBarContent({
   });
   const onSubmit = useCallback(
     async (submittedQuery: string, images: ImageInfo[]) => {
-      if (pendingRewind != null) {
+      if (messageEdit != null) {
         inputSubmitted();
         const result = await sendMessageEdit(submittedQuery, images);
         if (!result.success) showToast(<Span style={{ color: "red" }}>{result.error}</Span>);
@@ -1061,14 +1059,14 @@ function BottomBarContent({
       setQuery,
       clearAttachedImages,
       inputSubmitted,
-      pendingRewind,
+      messageEdit,
       sendMessageEdit,
       showToast,
     ],
   );
   const editor = (
     <TerminalFlex style={{ flexDirection: "column" }}>
-      <InputDisabledProvider disabled={pendingRewind?.replacement != null}>
+      <InputDisabledProvider disabled={messageEdit?.replacement != null}>
         <MultimediaInput
           key={inputResetNonce}
           inputHistory={inputHistory}
@@ -1088,7 +1086,7 @@ function BottomBarContent({
     </TerminalFlex>
   );
   if (
-    pendingRewind != null ||
+    messageEdit != null ||
     isActiveMode(trajectoryMode.mode) ||
     (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
   ) {
@@ -1822,6 +1820,10 @@ function historyItemKey(item: HistoryNode): number {
   return item.nodeId;
 }
 
+function isUserMessageNode(item: HistoryNode | InflightResponseType): item is UserMessageNode {
+  return item.type === "llm-ir" && item.ir.role === "user";
+}
+
 const MessageDisplay = React.memo(
   ({
     item,
@@ -1830,9 +1832,9 @@ const MessageDisplay = React.memo(
   }: {
     item: HistoryNode | InflightResponseType;
     trajectory: LiveTrajectory["instance"];
-    onMessageActions: ((message: UserMessage) => void) | null;
+    onMessageActions: ((message: UserMessageNode) => void) | null;
   }) => {
-    const message = item.type === "llm-ir" && item.ir.role === "user" ? item.ir : null;
+    const message = isUserMessageNode(item) ? item : null;
     const content = <MessageDisplayInner item={item} trajectory={trajectory} />;
     if (message != null && onMessageActions != null) {
       return (
@@ -1860,8 +1862,8 @@ function UserMessageRow({
   onMessageActions,
   children,
 }: {
-  message: UserMessage;
-  onMessageActions: (message: UserMessage) => void;
+  message: UserMessageNode;
+  onMessageActions: (message: UserMessageNode) => void;
   children: React.ReactNode;
 }) {
   const [hoverTarget, setHoverTarget] = useState<"message" | "actions" | null>(null);

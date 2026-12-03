@@ -520,7 +520,7 @@ it("starts a new session for a root edit after a concurrent writer extends the o
 
 it("branches from a message with more than a thousand saved descendants", () => {
   const session = createSession("/test/long-edit", LOCAL_CLI_ARGS);
-  const [, history] = updateActiveHistoryPath({
+  const { history } = updateActiveHistoryPath({
     session,
     history: [],
     firstDiscardedIndex: 0,
@@ -534,7 +534,7 @@ it("branches from a message with more than a thousand saved descendants", () => 
     modelJson: TEST_MODEL_JSON,
   });
   const originalSessionId = session.metadata.sessionId!;
-  const [editedSession, edited] = updateActiveHistoryPath({
+  const { session: editedSession, history: edited } = updateActiveHistoryPath({
     session,
     history,
     firstDiscardedIndex: 0,

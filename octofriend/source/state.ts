@@ -28,17 +28,16 @@ import {
 import {
   createSession,
   hasHistoryItems,
-  findMessageIndex,
   MISSING_EDIT_TARGET,
   HistoryNode,
   HistoryItem,
-  type NonEmptyHistoryItems,
   rewindActiveHistoryPath,
-  updateActiveHistoryPath,
   overwriteLlmIrNode,
   endpointModelJson,
+  updateActiveHistoryPath,
   Session,
   SessionNotFoundError,
+  UserMessageNode,
 } from "./session-history/index.ts";
 import { serializeModelJson } from "./session-history/model-json.ts";
 import {
@@ -90,7 +89,10 @@ export type LiveTrajectory = {
   instance: Trajectory<typeof octoAgent, Backend>;
   exitController: AbortController;
   finished: Promise<void>;
-  replaceUserMessage: (target: UserMessage, replacement: UserMessage) => Promise<MessageEditResult>;
+  replaceUserMessage: (
+    targetNodeId: number,
+    replacement: UserMessage,
+  ) => Promise<MessageEditResult>;
 };
 
 export type BootEnv = {
@@ -145,13 +147,21 @@ function messageDraft(content: UserMessage["content"]) {
 
 const PREVIEW_CHARS = 200;
 
-type PendingRewind = {
-  target: UserMessage;
+type MessageEdit = {
+  targetNodeId: number;
   previousDraft: { query: string; attachedImages: ImageInfo[] };
   replacement: UserMessage | null;
 };
 
 type MessageEditResult = Result<"sent" | "cancelled", string>;
+
+function findIrIndex(history: readonly HistoryNode[], needle: OctoIR): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const node = history[i];
+    if (node.type === "llm-ir" && node.ir === needle) return i;
+  }
+  return -1;
+}
 
 export type UiState = {
   isMenuOpen: boolean;
@@ -169,7 +179,7 @@ export type UiState = {
   byteCount: number;
   query: string;
   attachedImages: ImageInfo[];
-  pendingRewind: PendingRewind | null;
+  messageEdit: MessageEdit | null;
   inputResetNonce: number;
   sessionHydrationNonce: number;
   whitelistState: Set<string>;
@@ -186,7 +196,7 @@ export type UiState = {
   closeMenu: () => void;
   setModelOverride: (m: ModelConfig) => void;
   setQuery: (query: string) => void;
-  beginMessageEdit: (target: UserMessage) => Result<void, string>;
+  beginMessageEdit: (target: UserMessageNode) => Result<void, string>;
   cancelMessageEdit: () => Result<void, string>;
   sendMessageEdit: (query: string, images: ImageInfo[]) => Promise<MessageEditResult>;
   addAttachedImage: (image: ImageInfo, expectedInputResetNonce: number) => void;
@@ -234,22 +244,6 @@ export function inputFieldAvailable(
     case "running-tool":
       return true;
   }
-}
-
-function appendAndPersistHistory(
-  sessionMode: LiveSessionMode,
-  prevHistory: readonly HistoryNode[],
-  itemsToInsert: NonEmptyHistoryItems,
-  model: ModelConfig,
-) {
-  const { session, history } = updateActiveHistoryPath({
-    session: sessionMode.session,
-    history: prevHistory,
-    firstDiscardedIndex: prevHistory.length,
-    itemsToInsert,
-    modelJson: serializeModelJson(model),
-  });
-  return { sessionMode: { ...sessionMode, session }, history };
 }
 
 // The inflight mirror belongs to the root conversation; child streams only tick the byte
@@ -343,8 +337,15 @@ export const useAppStore = create<UiState>((set, get) => {
       if (!sessionMode) return;
       // One database transaction for the entire commit; retain every IR's node identity
       // for rewinds and subsequent nested-trajectory overwrites.
-      const updated = appendAndPersistHistory(sessionMode, get().history, items, currentModel());
-      set({ ...updated, inflightResponse: null });
+      const previous = get().history;
+      const { session, history } = updateActiveHistoryPath({
+        session: sessionMode.session,
+        history: previous,
+        firstDiscardedIndex: previous.length,
+        itemsToInsert: items,
+        modelJson: serializeModelJson(currentModel()),
+      });
+      set({ sessionMode: { ...sessionMode, session }, history, inflightResponse: null });
     };
 
     const countTokens: ExecutionModel<Backend>["countTokens"] = async irs =>
@@ -492,9 +493,9 @@ export const useAppStore = create<UiState>((set, get) => {
           if (mode.mode === "ready-for-request") get().notifyReadyForInput(config);
           if (rewindInterruptedTurn && mode.root && mode.mode === "ready-for-request") {
             rewindInterruptedTurn = false;
-            const { query, attachedImages, pendingRewind } = get();
+            const { query, attachedImages, messageEdit } = get();
             // Veto only: a draft typed since the event cancels the rewind, never triggers it.
-            if (pendingRewind == null && query.trim() === "" && attachedImages.length === 0) {
+            if (messageEdit == null && query.trim() === "" && attachedImages.length === 0) {
               const [tail, prev] = instance.meaningfulTailIR();
               if (tail?.role === "interrupted-by-user" && prev?.role === "user") {
                 void mode.control.rewindTo(prev);
@@ -511,7 +512,7 @@ export const useAppStore = create<UiState>((set, get) => {
             } else {
               const trajectory = event.scope.toplevelSubagentIR;
               const { history } = get();
-              const index = findMessageIndex(history, trajectory);
+              const index = findIrIndex(history, trajectory);
               if (index < 0) {
                 insertIrs([trajectory]);
               } else {
@@ -544,7 +545,7 @@ export const useAppStore = create<UiState>((set, get) => {
             };
             try {
               const currentHistory = get().history;
-              const firstDiscardedIndex = findMessageIndex(currentHistory, removed[0]);
+              const firstDiscardedIndex = findIrIndex(currentHistory, removed[0]);
               if (firstDiscardedIndex < 0) {
                 get().notify(MISSING_EDIT_TARGET);
                 return;
@@ -558,16 +559,16 @@ export const useAppStore = create<UiState>((set, get) => {
               set(state => ({
                 sessionMode: { ...sessionMode, session },
                 history,
-                ...(state.pendingRewind == null ? rewindDraft(state) : {}),
+                ...(state.messageEdit == null ? rewindDraft(state) : {}),
               }));
             } catch (e) {
               if (!handlePersistenceError(e)) throw e;
-              set(state => (state.pendingRewind == null ? rewindDraft(state) : {}));
+              set(state => (state.messageEdit == null ? rewindDraft(state) : {}));
             }
             return;
           }
           set(state => {
-            if (state.pendingRewind != null) return {};
+            if (state.messageEdit != null) return {};
             const textPart = content?.find(part => part.type === "text");
             return { query: textPart?.content ?? "", inputResetNonce: state.inputResetNonce + 1 };
           });
@@ -603,13 +604,13 @@ export const useAppStore = create<UiState>((set, get) => {
                   },
                 },
           );
-          const { pendingRewind, query, attachedImages } = get();
+          const { messageEdit, query, attachedImages } = get();
           // Latch the rewind veto at the moment of interruption; the rewind fires when the
           // loop parks, and nothing later can re-arm it. Salvaged steering lands in the
           // draft below, which keeps the interrupted turn instead of rolling it back.
           rewindInterruptedTurn =
             editInterruption == null &&
-            pendingRewind == null &&
+            messageEdit == null &&
             droppedSteering.length === 0 &&
             query.trim() === "" &&
             attachedImages.length === 0;
@@ -625,14 +626,14 @@ export const useAppStore = create<UiState>((set, get) => {
             }
             // The salvaged queue precedes any in-progress draft, so the draft is appended
             // to it rather than clobbered.
-            const draft = state.pendingRewind?.previousDraft ?? state;
+            const draft = state.messageEdit?.previousDraft ?? state;
             const restoredDraft = {
               query: [texts.join("\n"), draft.query].filter(part => part !== "").join("\n"),
               attachedImages: [...images, ...draft.attachedImages],
             };
-            return state.pendingRewind == null
+            return state.messageEdit == null
               ? restoredDraft
-              : { pendingRewind: { ...state.pendingRewind, previousDraft: restoredDraft } };
+              : { messageEdit: { ...state.messageEdit, previousDraft: restoredDraft } };
           });
         },
         responseProgress: ({ root, payload: event }) => {
@@ -692,10 +693,12 @@ export const useAppStore = create<UiState>((set, get) => {
     return {
       instance,
       exitController,
-      replaceUserMessage: async (target, replacement) => {
+      replaceUserMessage: async (targetNodeId, replacement) => {
         const { control } = instance.mode;
         if (control.running) {
-          if (findMessageIndex(get().history, target) < 0) return err(MISSING_EDIT_TARGET);
+          if (!get().history.some(node => node.nodeId === targetNodeId)) {
+            return err(MISSING_EDIT_TARGET);
+          }
           const stopped = editInterruption ?? Promise.withResolvers<void>();
           if (editInterruption == null) {
             editInterruption = stopped;
@@ -703,15 +706,15 @@ export const useAppStore = create<UiState>((set, get) => {
           }
           await stopped.promise;
         }
-        const { sessionMode: current, pendingRewind, history } = get();
+        const { sessionMode: current, messageEdit, history } = get();
         if (
-          pendingRewind?.replacement !== replacement ||
+          messageEdit?.replacement !== replacement ||
           current.mode !== "live" ||
           current.trajectory.instance !== instance ||
           exitController.signal.aborted
         )
           return ok("cancelled");
-        const firstDiscardedIndex = findMessageIndex(history, target);
+        const firstDiscardedIndex = history.findIndex(node => node.nodeId === targetNodeId);
         if (firstDiscardedIndex < 0 || current.session.metadata.sessionId == null) {
           return err(MISSING_EDIT_TARGET);
         }
@@ -727,7 +730,7 @@ export const useAppStore = create<UiState>((set, get) => {
         } catch (error) {
           return err(`Could not save the edit: ${errorToString(error)}`);
         }
-        const [session, editedHistory] = edited;
+        const { session, history: editedHistory } = edited;
         exitController.abort();
         const trajectory = createTrajectory({
           history: editedHistory,
@@ -751,8 +754,8 @@ export const useAppStore = create<UiState>((set, get) => {
           inflightResponse: null,
           queuedSteering: [],
           byteCount: 0,
-          ...pendingRewind.previousDraft,
-          pendingRewind: null,
+          ...messageEdit.previousDraft,
+          messageEdit: null,
           inputResetNonce: state.inputResetNonce + 1,
         }));
         return ok("sent");
@@ -815,8 +818,8 @@ export const useAppStore = create<UiState>((set, get) => {
       inflightResponse: null,
       queuedSteering: [],
       byteCount: 0,
-      ...state.pendingRewind?.previousDraft,
-      pendingRewind: null,
+      ...state.messageEdit?.previousDraft,
+      messageEdit: null,
       inputResetNonce: state.inputResetNonce + 1,
       sessionHydrationNonce: state.sessionHydrationNonce + 1,
       sessionAutoNotify: false,
@@ -878,7 +881,7 @@ export const useAppStore = create<UiState>((set, get) => {
     byteCount: 0,
     query: "",
     attachedImages: [],
-    pendingRewind: null,
+    messageEdit: null,
     inputResetNonce: 0,
     sessionHydrationNonce: 0,
     whitelistState: new Set<string>(),
@@ -952,51 +955,56 @@ export const useAppStore = create<UiState>((set, get) => {
     beginMessageEdit: target => {
       const state = get();
       if (state.sessionMode.mode !== "live") return err("This conversation cannot be edited.");
-      if (state.pendingRewind != null) return err("Another message is already being edited.");
+      if (state.messageEdit != null) return err("Another message is already being edited.");
       const { trajectory } = state.sessionMode;
       if (trajectory.exitController.signal.aborted) return err("This conversation has stopped.");
-      if (findMessageIndex(state.history, target) < 0) return err(MISSING_EDIT_TARGET);
+      if (!state.history.some(node => node.nodeId === target.nodeId)) {
+        return err(MISSING_EDIT_TARGET);
+      }
       set({
-        pendingRewind: {
-          target,
+        messageEdit: {
+          targetNodeId: target.nodeId,
           replacement: null,
           previousDraft: { query: state.query, attachedImages: state.attachedImages },
         },
-        ...messageDraft(target.content),
+        ...messageDraft(target.ir.content),
         inputResetNonce: state.inputResetNonce + 1,
       });
       return ok(undefined);
     },
 
     cancelMessageEdit: () => {
-      const { pendingRewind, inputResetNonce, history, sessionMode } = get();
-      if (pendingRewind == null) return ok(undefined);
-      if (sessionMode.mode !== "live" || findMessageIndex(history, pendingRewind.target) < 0) {
-        set({ pendingRewind: null, inputResetNonce: inputResetNonce + 1 });
+      const { messageEdit, inputResetNonce, history, sessionMode } = get();
+      if (messageEdit == null) return ok(undefined);
+      if (
+        sessionMode.mode !== "live" ||
+        !history.some(node => node.nodeId === messageEdit.targetNodeId)
+      ) {
+        set({ messageEdit: null, inputResetNonce: inputResetNonce + 1 });
         return err(`${MISSING_EDIT_TARGET} Your draft has been kept.`);
       }
       set({
-        pendingRewind: null,
-        ...pendingRewind.previousDraft,
+        messageEdit: null,
+        ...messageEdit.previousDraft,
         inputResetNonce: inputResetNonce + 1,
       });
       return ok(undefined);
     },
 
     sendMessageEdit: async (query, images) => {
-      const { pendingRewind, sessionMode } = get();
-      if (pendingRewind == null || sessionMode.mode !== "live") {
+      const { messageEdit, sessionMode } = get();
+      if (messageEdit == null || sessionMode.mode !== "live") {
         return err("The message edit is no longer active. Your draft has been kept.");
       }
-      if (pendingRewind.replacement != null) return err("This message edit is already being sent.");
+      if (messageEdit.replacement != null) return err("This message edit is already being sent.");
       const trajectory = sessionMode.trajectory;
       const replacement: UserMessage = { role: "user", content: userMessageContent(query, images) };
-      set({ pendingRewind: { ...pendingRewind, replacement } });
-      const result = await trajectory.replaceUserMessage(pendingRewind.target, replacement);
+      set({ messageEdit: { ...messageEdit, replacement } });
+      const result = await trajectory.replaceUserMessage(messageEdit.targetNodeId, replacement);
       if (!result.success) {
         set(state =>
-          state.pendingRewind?.replacement === replacement
-            ? { pendingRewind: { ...state.pendingRewind, replacement: null } }
+          state.messageEdit?.replacement === replacement
+            ? { messageEdit: { ...state.messageEdit, replacement: null } }
             : state,
         );
       }
@@ -1024,16 +1032,16 @@ export const useAppStore = create<UiState>((set, get) => {
     },
 
     notify: notif => {
-      const { sessionMode, history } = get();
+      const { sessionMode, history: previous } = get();
       if (sessionMode.mode !== "live") return;
-      set(
-        appendAndPersistHistory(
-          sessionMode,
-          history,
-          [{ type: "notification", content: notif }],
-          currentModel(),
-        ),
-      );
+      const { session, history } = updateActiveHistoryPath({
+        session: sessionMode.session,
+        history: previous,
+        firstDiscardedIndex: previous.length,
+        itemsToInsert: [{ type: "notification", content: notif }],
+        modelJson: serializeModelJson(currentModel()),
+      });
+      set({ sessionMode: { ...sessionMode, session }, history });
     },
 
     setUnchained: unchained => {
