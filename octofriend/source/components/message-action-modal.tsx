@@ -1,6 +1,6 @@
 import React, { useCallback } from "react";
 import { Span } from "paintcannon-react";
-import type { UserMessage } from "libocto";
+import type { UserMessageNode } from "../session-history/index.ts";
 import { useAppStore } from "../state.ts";
 import { KbShortcutPanel } from "./kb-select/kb-shortcut-panel.tsx";
 import type { Item } from "./kb-select/kb-shortcut-select.tsx";
@@ -12,7 +12,7 @@ export function MessageActionModal({
   message,
   onClose,
 }: {
-  message: UserMessage;
+  message: UserMessageNode;
   onClose: () => void;
 }) {
   const beginMessageEdit = useAppStore(state => state.beginMessageEdit);

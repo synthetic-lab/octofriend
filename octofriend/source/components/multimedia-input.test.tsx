@@ -44,8 +44,8 @@ it("discards a pasted image after cancelling an edit before the editor unmounts"
   useAppStore.setState({
     query: "Editing a message",
     attachedImages: [],
-    pendingRewind: {
-      target: { role: "user", content: [{ type: "text", content: "Editing a message" }] },
+    messageEdit: {
+      targetNodeId: 1,
       replacement: null,
       previousDraft: { query: "Unsent draft", attachedImages: [] },
     },
@@ -79,7 +79,7 @@ it("discards a pasted image after cancelling an edit before the editor unmounts"
     useAppStore.setState({
       query: state.query,
       attachedImages: state.attachedImages,
-      pendingRewind: state.pendingRewind,
+      messageEdit: state.messageEdit,
       inputResetNonce: state.inputResetNonce,
     });
   }
