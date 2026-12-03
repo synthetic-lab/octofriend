@@ -353,20 +353,6 @@ function AppContent({
   const liveMirror = sessionMode.mode === "live" ? sessionMode.liveMode : null;
   const trajectoryMode = liveMirror?.trajectoryMode ?? null;
   const permissionUiType = liveMirror?.permissionUi.type ?? null;
-  const transcriptTrajectory =
-    sessionMode.mode === "booting" ? null : sessionMode.trajectory.instance;
-  const { staticHistory, liveHistory } = useMemo(() => {
-    // An active subagent is already in history, and notifications can follow it. Leave
-    // that entire suffix outside the fixed-height virtualizer without reordering it.
-    const firstDynamic = history.findIndex(
-      item =>
-        item.type === "llm-ir" &&
-        item.ir.role === "subagent-trajectory" &&
-        transcriptTrajectory?.inspectSubagentTrajectory(item.ir).type === "in-progress",
-    );
-    const split = firstDynamic < 0 ? history.length : firstDynamic;
-    return { staticHistory: history.slice(0, split), liveHistory: history.slice(split) };
-  }, [history, transcriptTrajectory, trajectoryMode]);
   useLayoutEffect(() => {
     scrollTranscriptToBottom();
   }, [
@@ -467,25 +453,12 @@ function AppContent({
                                 flexDirection: "column",
                               }}
                             >
-                              <VirtualizedItems
-                                items={staticHistory}
-                                getKey={historyItemKey}
+                              <TranscriptHistory
                                 rootRef={transcriptRef}
-                              >
-                                {item => (
-                                  <MessageDisplay
-                                    item={item}
-                                    trajectory={sessionMode.trajectory.instance}
-                                  />
-                                )}
-                              </VirtualizedItems>
-                              {liveHistory.map(item => (
-                                <MessageDisplay
-                                  item={item}
-                                  trajectory={sessionMode.trajectory.instance}
-                                  key={item.nodeId}
-                                />
-                              ))}
+                                history={history}
+                                trajectory={sessionMode.trajectory.instance}
+                                trajectoryMode={trajectoryMode}
+                              />
                               {(trajectoryMode?.mode === "responding" ||
                                 trajectoryMode?.mode === "compacting") &&
                                 inflightResponse != null &&
@@ -553,6 +526,42 @@ function AppContent({
         </ConfigPathContext.Provider>
       </SetConfigContext.Provider>
     </ScrollTranscriptToBottomContext.Provider>
+  );
+}
+
+function TranscriptHistory({
+  rootRef,
+  history,
+  trajectory,
+  trajectoryMode,
+}: {
+  rootRef: React.RefObject<DivElement | null>;
+  history: readonly HistoryNode[];
+  trajectory: LiveTrajectory["instance"];
+  trajectoryMode: TrajectoryMode<typeof octoAgent> | null;
+}) {
+  const { staticHistory, liveHistory } = useMemo(() => {
+    // An active subagent is already in history, and notifications can follow it. Leave
+    // that entire suffix outside the fixed-height virtualizer without reordering it.
+    const firstDynamic = history.findIndex(
+      item =>
+        item.type === "llm-ir" &&
+        item.ir.role === "subagent-trajectory" &&
+        trajectory.inspectSubagentTrajectory(item.ir).type === "in-progress",
+    );
+    const split = firstDynamic < 0 ? history.length : firstDynamic;
+    return { staticHistory: history.slice(0, split), liveHistory: history.slice(split) };
+  }, [history, trajectory, trajectoryMode]);
+
+  return (
+    <>
+      <VirtualizedItems items={staticHistory} getKey={historyItemKey} rootRef={rootRef}>
+        {item => <MessageDisplay item={item} trajectory={trajectory} />}
+      </VirtualizedItems>
+      {liveHistory.map(item => (
+        <MessageDisplay item={item} trajectory={trajectory} key={item.nodeId} />
+      ))}
+    </>
   );
 }
 
