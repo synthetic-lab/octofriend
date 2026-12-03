@@ -12,7 +12,7 @@ import {
 } from "./state.ts";
 import type { Config } from "./config.ts";
 import { db } from "./db/db.ts";
-import type { HistoryItem, HistoryNode } from "./session-history/index.ts";
+import type { HistoryItem, HistoryNode, UserMessageNode } from "./session-history/index.ts";
 import {
   createSession,
   listSessions,
@@ -110,7 +110,7 @@ afterEach(async () => {
     isMenuOpen: false,
     query: "",
     attachedImages: [],
-    pendingRewind: null,
+    messageEdit: null,
     whitelistState: new Set<string>(),
     unchained: false,
   });
@@ -282,6 +282,14 @@ function makeProtocol(queue: ProtocolQueueItem[]) {
 function currentLive(): Extract<SessionMode, { mode: "live" }> | null {
   const mode = useAppStore.getState().sessionMode;
   return mode.mode === "live" ? mode : null;
+}
+
+function historyNodeForMessage(message: UserMessage): UserMessageNode {
+  const target = useAppStore
+    .getState()
+    .history.find((node): node is UserMessageNode => node.type === "llm-ir" && node.ir === message);
+  if (target == null) throw new Error("Expected the message in transcript history");
+  return target;
 }
 
 async function waitTrajectoryMode<M extends TrajectoryMode<OctoAgent>["mode"]>(
@@ -478,7 +486,9 @@ describe("message editing", () => {
         const target = useAppStore.getState().history[0];
         if (target.type !== "llm-ir" || target.ir.role !== "user")
           throw new Error("Expected the root question");
-        expect(useAppStore.getState().beginMessageEdit(target.ir).success).toBe(true);
+        expect(
+          useAppStore.getState().beginMessageEdit(historyNodeForMessage(target.ir)).success,
+        ).toBe(true);
         const submitted = useAppStore.getState().sendMessageEdit("Edited question", []);
         release.resolve();
         expect((await submitted).success).toBe(true);
@@ -519,7 +529,9 @@ describe("message editing", () => {
       const responding = await waitTrajectoryMode("responding");
       await responding.control.enqueueSteering([{ type: "text", content: "Queued draft" }]);
       useAppStore.getState().setQuery("Unsent draft");
-      expect(useAppStore.getState().beginMessageEdit(target).success).toBe(true);
+      expect(useAppStore.getState().beginMessageEdit(historyNodeForMessage(target)).success).toBe(
+        true,
+      );
       expect(useAppStore.getState().query).toBe("Original");
       expect(useAppStore.getState().cancelMessageEdit().success).toBe(true);
       expect(useAppStore.getState().query).toBe("Unsent draft");
@@ -559,10 +571,10 @@ describe("message editing", () => {
     try {
       await respond("Follow-up");
       await waitTrajectoryMode("responding");
-      useAppStore.getState().beginMessageEdit(target);
+      useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
       const sending = useAppStore.getState().sendMessageEdit("Earlier changes", []);
       useAppStore.getState().cancelMessageEdit();
-      useAppStore.getState().beginMessageEdit(target);
+      useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
       useAppStore.getState().setQuery("Newer changes");
       finishAbort.resolve();
       expect(await sending).toMatchObject({ success: true, data: "cancelled" });
@@ -576,7 +588,9 @@ describe("message editing", () => {
         "interrupted-by-user",
         "request-snapshot-end",
       ]);
-      expect(useAppStore.getState().pendingRewind?.target).toBe(target);
+      expect(useAppStore.getState().messageEdit?.targetNodeId).toBe(
+        historyNodeForMessage(target).nodeId,
+      );
       expect(useAppStore.getState().query).toBe("Newer changes");
       const sessionId = session.metadata.sessionId ?? sessionError("No session id");
       expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
@@ -608,11 +622,13 @@ describe("message editing", () => {
       await responding.control.interrupt();
       const target = currentLive()?.trajectory.instance.messages[0];
       if (target?.role !== "user") throw new Error("Expected the image-only user message");
-      useAppStore.getState().beginMessageEdit(target);
+      useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
       finishAbort.resolve();
       await waitTrajectoryMode("ready-for-request");
 
-      expect(useAppStore.getState().pendingRewind?.target).toBe(target);
+      expect(useAppStore.getState().messageEdit?.targetNodeId).toBe(
+        historyNodeForMessage(target).nodeId,
+      );
       expect(useAppStore.getState().query).toBe("");
       expect(useAppStore.getState().attachedImages).toEqual([image]);
       expect(useAppStore.getState().history[0]).toMatchObject({ type: "llm-ir", ir: target });
@@ -650,7 +666,7 @@ describe("message editing", () => {
     const originalDraft = useAppStore.getState();
     useAppStore.getState().setQuery("Unsent draft");
     originalDraft.addAttachedImage(previousImage, originalDraft.inputResetNonce);
-    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
     originalDraft.addAttachedImage(previousImage, originalDraft.inputResetNonce);
     const editingDraft = useAppStore.getState();
 
@@ -671,7 +687,7 @@ describe("message editing", () => {
     originalDraft.addAttachedImage(image, originalDraft.inputResetNonce);
     expect(useAppStore.getState().query).toBe("Unsent draft");
     expect(useAppStore.getState().attachedImages).toEqual([previousImage]);
-    expect(useAppStore.getState().pendingRewind).toBeNull();
+    expect(useAppStore.getState().messageEdit).toBeNull();
     expect(useAppStore.getState().history).toEqual(nodes);
     expect(loadSession(sessionId)?.history).toEqual(nodes);
     expect(protocolCalls).toHaveLength(0);
@@ -702,12 +718,12 @@ describe("message editing", () => {
         filePath: "/tmp/edited.png",
         sizeBytes: 5,
       };
-      useAppStore.getState().beginMessageEdit(target.ir);
+      useAppStore.getState().beginMessageEdit(historyNodeForMessage(target.ir));
       await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("", [image]));
 
       expect(useAppStore.getState().history.slice(0, index)).toEqual(nodes.slice(0, index));
       expect(useAppStore.getState().history).toHaveLength(index + 4);
-      expect(useAppStore.getState().pendingRewind).toBeNull();
+      expect(useAppStore.getState().messageEdit).toBeNull();
       expect(useAppStore.getState().query).toBe("");
       expect(useAppStore.getState().attachedImages).toEqual([]);
       expect(protocolCalls).toHaveLength(4);
@@ -739,16 +755,17 @@ describe("message editing", () => {
       ],
       [],
     );
+    const targetNode = historyNodeForMessage(target);
     useAppStore.getState().setQuery("Unsent draft");
-    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().beginMessageEdit(targetNode);
     useAppStore.getState().setQuery("Edited question");
     await bootSession([]);
-    expect(useAppStore.getState().beginMessageEdit(target).success).toBe(false);
+    expect(useAppStore.getState().beginMessageEdit(targetNode).success).toBe(false);
     expect((await useAppStore.getState().sendMessageEdit("Edited question", [])).success).toBe(
       false,
     );
 
-    expect(useAppStore.getState().pendingRewind).toBeNull();
+    expect(useAppStore.getState().messageEdit).toBeNull();
     expect(useAppStore.getState().query).toBe("Unsent draft");
     expect(useAppStore.getState().history).toEqual([]);
     const sessionId = session.metadata.sessionId ?? sessionError("No session id");
@@ -767,13 +784,14 @@ describe("message editing", () => {
       ],
       [],
     );
+    const targetNode = historyNodeForMessage(target);
     const history = nodes.slice(1);
     useAppStore.setState({ history, query: "Unsent draft" });
 
-    const result = useAppStore.getState().beginMessageEdit(target);
+    const result = useAppStore.getState().beginMessageEdit(targetNode);
 
     expect(result).toMatchObject({ success: false, error: expect.any(String) });
-    expect(useAppStore.getState().pendingRewind).toBeNull();
+    expect(useAppStore.getState().messageEdit).toBeNull();
     expect(useAppStore.getState().query).toBe("Unsent draft");
     expect(useAppStore.getState().history).toEqual(history);
     expect(protocolCalls).toHaveLength(0);
@@ -791,7 +809,7 @@ describe("message editing", () => {
       ],
       [],
     );
-    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
     useAppStore.getState().setQuery("My changes");
     const ready = await waitTrajectoryMode("ready-for-request");
     await ready.control.rewindTo(target);
@@ -815,12 +833,12 @@ describe("message editing", () => {
       ],
       [plain("Edited answer")],
     );
-    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
     useAppStore.getState().setQuery("Edited question");
     const sessionId = session.metadata.sessionId ?? sessionError("No session id");
     const other = loadSession(sessionId) ?? sessionError("Could not load session");
     const retained = other.history.slice(0, 1);
-    rewriteHistoryTail({
+    const otherHistory = rewriteHistoryTail({
       session: other.session,
       history: retained,
       from: retained.length,
@@ -829,7 +847,10 @@ describe("message editing", () => {
     });
 
     await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("Edited question", []));
-    expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+    const editedSessionId = session.metadata.sessionId ?? sessionError("No edited session id");
+    expect(editedSessionId).not.toBe(sessionId);
+    expect(loadSession(sessionId)?.history).toEqual(otherHistory);
+    expect(loadSession(editedSessionId)?.history).toEqual(useAppStore.getState().history);
     expect(dbLlmIrCount(sessionId, "Other answer")).toBe(1);
     expect(
       db()
@@ -862,7 +883,7 @@ describe("message editing", () => {
     };
     const draftImage = { ...image, filePath: "/tmp/draft.png" };
     useAppStore.setState({ query: "Unsent draft", attachedImages: [draftImage] });
-    useAppStore.getState().beginMessageEdit(target);
+    useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
     useAppStore.setState({ query: "Edited question", attachedImages: [image] });
     db().run(`CREATE TEMP TRIGGER reject_edited_message BEFORE INSERT ON tree_nodes
       BEGIN SELECT RAISE(ABORT, 'Cannot insert edited message'); END`);
@@ -878,8 +899,8 @@ describe("message editing", () => {
 
     expect(useAppStore.getState().query).toBe("Edited question");
     expect(useAppStore.getState().attachedImages).toEqual([image]);
-    expect(useAppStore.getState().pendingRewind).toMatchObject({
-      target,
+    expect(useAppStore.getState().messageEdit).toMatchObject({
+      targetNodeId: historyNodeForMessage(target).nodeId,
       replacement: null,
       previousDraft: { query: "Unsent draft" },
     });
@@ -887,8 +908,8 @@ describe("message editing", () => {
     expect(currentLive()?.trajectory.instance.messages).toEqual([target, paymentError]);
     expect(currentLive()?.liveMode.trajectoryMode.mode).toBe("payment-error");
     expect(protocolCalls).toHaveLength(0);
-    const sessionId = session.metadata.sessionId ?? sessionError("No session id");
-    expect(loadSession(sessionId)?.history).toEqual(nodes);
+    const originalSessionId = session.metadata.sessionId ?? sessionError("No session id");
+    expect(loadSession(originalSessionId)?.history).toEqual(nodes);
 
     await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("Edited question", [image]));
     expect(useAppStore.getState()).toMatchObject({
@@ -903,7 +924,10 @@ describe("message editing", () => {
         { type: "image", image },
       ],
     });
-    expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+    const editedSessionId = session.metadata.sessionId ?? sessionError("No edited session id");
+    expect(editedSessionId).not.toBe(originalSessionId);
+    expect(loadSession(originalSessionId)?.history).toEqual(nodes);
+    expect(loadSession(editedSessionId)?.history).toEqual(useAppStore.getState().history);
   });
 });
 
