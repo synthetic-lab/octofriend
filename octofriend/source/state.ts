@@ -810,6 +810,10 @@ export const useAppStore = create<UiState>((set, get) => {
 
     setUnchained: unchained => {
       set({ unchained });
+      const { sessionMode } = get();
+      if (!unchained || sessionMode.mode !== "live") return;
+      const { permissionUi } = sessionMode.liveMode;
+      if (permissionUi.type === "prompt") permissionUi.control.allow();
     },
   };
 });
