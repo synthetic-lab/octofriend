@@ -25,12 +25,11 @@ import {
 } from "libocto";
 import {
   createSession,
-  deleteHistoryNodes,
   HistoryNode,
-  insertHistoryItems,
   overwriteLlmIrNode,
   latestModelJson,
   HistoryItem,
+  rewriteHistoryTail,
   Session,
   SessionNotFoundError,
 } from "./session-history/index.ts";
@@ -198,11 +197,13 @@ function appendAndPersistHistory(
   itemsToInsert: HistoryItem[],
   model: ModelConfig,
 ): HistoryNode[] {
-  const parentNodeId = prevHistory.at(-1)?.nodeId ?? null;
-  return [
-    ...prevHistory,
-    ...insertHistoryItems(session, parentNodeId, itemsToInsert, serializeModelJson(model)),
-  ];
+  return rewriteHistoryTail({
+    session,
+    history: prevHistory,
+    from: prevHistory.length,
+    itemsToInsert,
+    modelJson: serializeModelJson(model),
+  });
 }
 
 // The inflight mirror belongs to the root conversation; child streams only tick the byte
@@ -478,16 +479,21 @@ export const useAppStore = create<UiState>((set, get) => {
           if (removed.length > 0) {
             const first = irNodeMap.get(removed[0]);
             if (first == null) throw new Error("rewind target is missing from history");
-            const start = get().history.findIndex(node => node.nodeId === first.nodeId);
-            const trimmed = get().history.slice(start);
-            // Dropping the trimmed rows keeps a fresh append legal (one root per tree) and
-            // stops rewound turns from resurrecting on session reload.
-            deleteHistoryNodes(trimmed.map(node => node.nodeId));
+            const currentHistory = get().history;
+            const start = currentHistory.findIndex(node => node.nodeId === first.nodeId);
+            // Moving the session head retains the old branch without resurrecting it on reload.
+            const history = rewriteHistoryTail({
+              session,
+              history: currentHistory,
+              from: start,
+              itemsToInsert: [],
+              modelJson: serializeModelJson(currentModel()),
+            });
             set(state => {
               const textParts = content?.filter(part => part.type === "text") || [];
               const images = content?.filter(part => part.type === "image") || [];
               return {
-                history: state.history.slice(0, start),
+                history,
                 query: textParts.map(item => item.content).join(""),
                 attachedImages: images.map(item => item.image),
                 inputResetNonce: state.inputResetNonce + 1,

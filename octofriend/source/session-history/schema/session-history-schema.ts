@@ -16,6 +16,7 @@ export const trees = sqliteTable(
     id: integer().primaryKey({ autoIncrement: true }),
     name: text().notNull().unique(),
     cwd: text().notNull(),
+    headNodeId: integer(),
     updatedAt: integer()
       .notNull()
       .$onUpdate(() => Date.now()),
@@ -153,12 +154,12 @@ export const treeNodes = sqliteTable(
       .$defaultFn(() => Date.now()),
   },
   table => [
-    index("tree_nodes_tree_id_idx").on(table.treeId),
-    unique().on(table.historyItemId),
-    unique().on(table.id, table.treeId),
     uniqueIndex("tree_nodes_one_root_unique")
       .on(table.treeId)
       .where(sql`${table.parentId} IS NULL`),
+    index("tree_nodes_tree_id_idx").on(table.treeId),
+    unique().on(table.historyItemId),
+    unique().on(table.id, table.treeId),
     foreignKey({
       name: "tree_nodes_parent_same_tree_fk",
       columns: [table.parentId, table.treeId],
