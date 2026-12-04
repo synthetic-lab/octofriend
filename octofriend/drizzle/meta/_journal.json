@@ -50,6 +50,13 @@
       "when": 1785201616377,
       "tag": "0006_history_item_model_json",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796685640766,
+      "tag": "0007_session_active_path",
+      "breakpoints": true
     }
   ]
 }
