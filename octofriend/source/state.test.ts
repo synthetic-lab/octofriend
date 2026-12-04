@@ -13,7 +13,7 @@ import {
 import type { Config } from "./config.ts";
 import { db } from "./db/db.ts";
 import type { HistoryItem, HistoryNode } from "./session-history/index.ts";
-import { createSession, insertHistoryItems, loadSession } from "./session-history/index.ts";
+import { createSession, loadSession, rewriteHistoryTail } from "./session-history/index.ts";
 import { serializeModelJson } from "./session-history/model-json.ts";
 import type { OctoPermissionControl } from "./octo-permissions.ts";
 import {
@@ -387,7 +387,14 @@ async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) 
   const transport = new LocalTransport();
   const { protocol, calls } = makeProtocol(queue);
   const session = createSession(process.cwd(), { kind: "local" });
-  const nodes = insertHistoryItems(session, null, items, testModelJson);
+  const nodes = rewriteHistoryTail({
+    session,
+    history: [],
+    from: 0,
+    itemsToInsert: items,
+    modelJson: testModelJson,
+  });
+  const initialSessionId = session.metadata.sessionId!;
   await bootControls.hydrate({
     session,
     history: nodes,
@@ -396,7 +403,7 @@ async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) 
     protocol,
   });
   await waitFor(currentLive);
-  return { session, nodes, protocolCalls: calls };
+  return { session, nodes, initialSessionId, protocolCalls: calls };
 }
 
 function permissionControl(): OctoPermissionControl {
@@ -514,7 +521,7 @@ describe("boot and response mirror", () => {
 
 describe("runnable session hydration", () => {
   it("restores an unanswered user prompt without making a request", async () => {
-    const { session, protocolCalls } = await hydrateSession(
+    const { initialSessionId, protocolCalls } = await hydrateSession(
       [
         {
           type: "llm-ir",
@@ -527,7 +534,7 @@ describe("runnable session hydration", () => {
     await waitFor(() => useAppStore.getState().history.length === 0);
     expect(useAppStore.getState().query).toBe("unfinished prompt");
     expect(protocolCalls).toEqual([]);
-    expect(dbNodeCount(session.metadata.sessionId!)).toBe(0);
+    expect(dbNodeCount(initialSessionId)).toBe(2);
   });
 
   it("keeps a draft while interrupting an unanswered saved prompt", async () => {
@@ -1014,7 +1021,7 @@ describe("error-mode mirrors", () => {
     expect(useAppStore.getState().query).toBe("new question");
     expect(useAppStore.getState().inputResetNonce).toBeGreaterThan(nonceAfterHydrate);
     expect(historyRoles()).toEqual(["user", "assistant"]);
-    expect(dbNodeCount(session.metadata.sessionId!)).toBe(2);
+    expect(dbNodeCount(session.metadata.sessionId!)).toBe(4);
 
     await waitForNextTurn(() => respond("edited prompt text"));
 
@@ -1028,7 +1035,7 @@ describe("error-mode mirrors", () => {
       "request-snapshot-end",
       ...assistantSnapshot,
     ]);
-    expect(dbNodeCount(session.metadata.sessionId!)).toBe(9);
+    expect(dbNodeCount(session.metadata.sessionId!)).toBe(11);
     // The edited request reaches the model in the re-compaction; after it, requests lower to
     // just the checkpoint.
     const compactionRequest = protocolCalls[0].irs;
@@ -1229,6 +1236,7 @@ describe("history persistence (BUGS.md #8, #12)", () => {
     ]);
 
     await respond("hi");
+    const originalSessionId = await waitFor(() => session.metadata.sessionId);
     const responding = await waitTrajectoryMode("responding");
     await responding.control.interrupt();
     await waitTrajectoryMode("ready-for-request");
@@ -1236,10 +1244,10 @@ describe("history persistence (BUGS.md #8, #12)", () => {
 
     expect(useAppStore.getState().query).toBe("hi");
     expect(useAppStore.getState().inflightResponse).toBeNull();
-    const sessionId = session.metadata.sessionId!;
-    expect(dbLlmIrCount(sessionId, "reasoning-stream-marker")).toBe(0);
-    expect(dbLlmIrCount(sessionId, "unreached-full-answer")).toBe(0);
-    expect(dbNodeCount(sessionId)).toBe(0);
+    expect(session.metadata.sessionId).toBeNull();
+    expect(dbLlmIrCount(originalSessionId, "reasoning-stream-marker")).toBe(0);
+    expect(dbLlmIrCount(originalSessionId, "unreached-full-answer")).toBe(0);
+    expect(dbNodeCount(originalSessionId)).toBe(4);
 
     // The restored draft can be edited and sent, continuing the turn cleanly.
     await waitForNextTurn(() => respond("edited hi"));
@@ -1249,6 +1257,13 @@ describe("history persistence (BUGS.md #8, #12)", () => {
       "assistant",
       "request-snapshot-end",
     ]);
+    const newSessionId = session.metadata.sessionId!;
+    expect(newSessionId).not.toBe(originalSessionId);
+    expect(dbNodeCount(originalSessionId)).toBe(4);
+    expect(dbNodeCount(newSessionId)).toBe(4);
+    expect(loadSession(newSessionId)?.history).toEqual(
+      JSON.parse(JSON.stringify(useAppStore.getState().history)),
+    );
   });
 
   it("keeps an interrupted reasoning-only turn when a draft was in progress", async () => {

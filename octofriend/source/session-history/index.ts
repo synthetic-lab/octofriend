@@ -141,13 +141,6 @@ export function deleteSession(sessionId: string): boolean {
   });
 }
 
-// The trigger chain makes node deletion self-sufficient: payloads cascade and the parent's
-// leaf bit is restored, so dropping a trimmed span needs nothing else.
-export function deleteHistoryNodes(nodeIds: number[]): void {
-  if (nodeIds.length === 0) return;
-  db().delete(treeNodes).where(inArray(treeNodes.id, nodeIds)).run();
-}
-
 export function listPreviousSessions(
   cwd: string,
   currentSessionId: string | null,
@@ -159,24 +152,14 @@ export function loadSession(sessionId: string): LoadedSession | null {
   const tree = loadSessionTree(sessionId);
   if (tree == null) return null;
 
-  let mostRecentLeaf: SessionTreeNode | undefined;
   const nodesById = new Map<number, SessionTreeNode>();
-  for (const node of tree.nodes) {
-    nodesById.set(node.id, node);
-    if (
-      node.isLeaf &&
-      (mostRecentLeaf == null ||
-        node.createdAt > mostRecentLeaf.createdAt ||
-        (node.createdAt === mostRecentLeaf.createdAt && node.id > mostRecentLeaf.id))
-    ) {
-      mostRecentLeaf = node;
-    }
-  }
-  if (mostRecentLeaf == null) return null;
+  for (const node of tree.nodes) nodesById.set(node.id, node);
+  const head = tree.headNodeId == null ? undefined : nodesById.get(tree.headNodeId);
+  if (head == null) return null;
 
   const history: HistoryNode[] = [];
   const visitedNodeIds = new Set<number>();
-  let current: SessionTreeNode | undefined = mostRecentLeaf;
+  let current: SessionTreeNode | undefined = head;
   while (current != null) {
     visitedNodeIds.add(current.id);
     history.push(historyNodeFromRow(current));
@@ -186,7 +169,7 @@ export function loadSession(sessionId: string): LoadedSession | null {
   }
   history.reverse();
 
-  const cliArgs = cliArgsFromRow(mostRecentLeaf);
+  const cliArgs = cliArgsFromRow(head);
   return {
     session: {
       metadata: {
@@ -314,27 +297,66 @@ function updateSessionPreview(
     .run();
 }
 
-// If the historyItem is a user message with some non-empty text update the session's preview to be an excerpt of that.
-function maybeUpdateSessionPreview(tx: DbTransaction, sessionId: string, historyItem: HistoryItem) {
-  if (historyItem.type === "llm-ir") {
-    if (historyItem.ir.role === "user") {
-      const userMessageContent = historyItem.ir.content.find(
-        content => content.type == "text",
-      )?.content;
-      if (userMessageContent) {
-        updateSessionPreview(tx, sessionId, excerpt(userMessageContent), "latest-user-message");
-      }
-    }
-  }
+// If the historyItem is a user message with some non-empty text, its preview is an excerpt of that.
+function userMessagePreview(historyItem: HistoryItem): string | null {
+  if (historyItem.type !== "llm-ir" || historyItem.ir.role !== "user") return null;
+  const text = historyItem.ir.content.find(part => part.type === "text")?.content;
+  return text ? excerpt(text) : null;
 }
 
-export function insertHistoryItems(
-  session: Session,
-  parentNodeId: number | null,
-  itemsToInsert: HistoryItem[],
+function insertHistoryNode(
+  tx: DbTransaction,
+  treeId: number,
+  launchId: number,
+  parentId: number | null,
+  item: HistoryItem,
   modelJson: string,
-): HistoryNode[] {
-  if (itemsToInsert.length === 0) return [];
+): HistoryNode {
+  const historyItemId = insertHistoryItem(tx, item, modelJson);
+  const { id } = tx
+    .insert(treeNodes)
+    .values({ treeId, historyItemId, parentId, isLeaf: true, launchId })
+    .returning({ id: treeNodes.id })
+    .get();
+  return { ...item, nodeId: id, modelJson };
+}
+
+export function rewriteHistoryTail({
+  session,
+  history,
+  from,
+  itemsToInsert,
+  modelJson,
+}: {
+  session: Session;
+  history: readonly HistoryNode[];
+  from: number;
+  itemsToInsert: HistoryItem[];
+  modelJson: string;
+}): HistoryNode[] {
+  if (from === history.length && itemsToInsert.length === 0) return [...history];
+
+  if (from === 0 && history.length > 0) {
+    if (itemsToInsert.length === 0) {
+      session.metadata = { ...session.metadata, sessionId: null };
+      session.treeId = null;
+      session.launchId = null;
+      return [];
+    }
+
+    const replacementSession = createSession(session.metadata.cwd, session.metadata.cliArgs);
+    const updated = rewriteHistoryTail({
+      session: replacementSession,
+      history: [],
+      from: 0,
+      itemsToInsert,
+      modelJson,
+    });
+    session.metadata = replacementSession.metadata;
+    session.treeId = replacementSession.treeId;
+    session.launchId = replacementSession.launchId;
+    return updated;
+  }
 
   // sessionId is null until the first durable history item is persisted; generate it lazily.
   const sessionId = session.metadata.sessionId ?? crypto.randomUUID();
@@ -344,35 +366,36 @@ export function insertHistoryItems(
 
   const result = db().transaction(tx => {
     // we don't create a session tree or uuid until at least one history item is available
-    const treeId = treeIdForHistoryInsert(tx, session, sessionId);
-    const launchId = session.launchId ?? createLaunch(tx, session.metadata.cliArgs);
+    const treeId = treeIdForHistoryWrite(tx, session, sessionId);
+    const launchId =
+      itemsToInsert.length === 0
+        ? session.launchId
+        : (session.launchId ?? createLaunch(tx, session.metadata.cliArgs));
 
-    const insertedNodes: HistoryNode[] = [];
-    let currParentId = parentNodeId;
-    for (const historyItem of itemsToInsert) {
-      const insertedHistoryItemId = insertHistoryItem(tx, historyItem, modelJson);
-      maybeUpdateSessionPreview(tx, sessionId, historyItem);
-      const insertedTreeNode = tx
-        .insert(treeNodes)
-        .values({
-          treeId,
-          historyItemId: insertedHistoryItemId,
-          parentId: currParentId,
-          isLeaf: true,
-          launchId,
-        })
-        .returning({ id: treeNodes.id })
-        .get();
-      insertedNodes.push({ ...historyItem, nodeId: insertedTreeNode.id, modelJson });
-      currParentId = insertedTreeNode.id;
+    const updated = history.slice(0, from);
+    if (launchId != null) {
+      for (const historyItem of itemsToInsert) {
+        const parentId = updated.at(-1)?.nodeId ?? null;
+        updated.push(insertHistoryNode(tx, treeId, launchId, parentId, historyItem, modelJson));
+      }
     }
-    tx.update(trees).set({ updatedAt: Date.now() }).where(eq(trees.id, treeId)).run();
-    return { treeId, launchId, insertedNodes };
+
+    let preview: string | null = null;
+    for (let i = updated.length - 1; i >= 0 && preview == null; i--) {
+      preview = userMessagePreview(updated[i]);
+    }
+    if (preview != null) updateSessionPreview(tx, sessionId, preview, "latest-user-message");
+    else tx.delete(previews).where(eq(previews.sessionId, sessionId)).run();
+    tx.update(trees)
+      .set({ updatedAt: Date.now(), headNodeId: updated.at(-1)?.nodeId ?? null })
+      .where(eq(trees.id, treeId))
+      .run();
+    return { treeId, launchId, updated };
   });
 
   session.treeId = result.treeId;
   session.launchId = result.launchId;
-  return result.insertedNodes;
+  return result.updated;
 }
 
 // Rewrites a persisted LLM IR in place: a growing IR object (a subagent trajectory picking
@@ -394,7 +417,7 @@ export function overwriteLlmIrNode(nodeId: number, ir: OctoIR): Result<null, str
   return ok(null);
 }
 
-function treeIdForHistoryInsert(tx: DbTransaction, session: Session, sessionId: string): number {
+function treeIdForHistoryWrite(tx: DbTransaction, session: Session, sessionId: string): number {
   const treeId = session.treeId;
   if (treeId == null) return createTree(tx, session.metadata);
 
