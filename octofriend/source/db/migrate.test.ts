@@ -78,6 +78,9 @@ test("migration 0006 repairs existing installations automatically", () => {
     expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.query("SELECT * FROM request_failed_items").all()).toEqual([{ id: 1 }]);
     expect(sqlite.query("SELECT * FROM tree_nodes ORDER BY id").all()).toHaveLength(4);
+    expect(sqlite.query("SELECT active_path_node_id FROM trees WHERE id = 1").get()).toEqual({
+      active_path_node_id: 4,
+    });
     expect(sqlite.query("SELECT model_json FROM history_items ORDER BY id").all()).toEqual([
       { model_json: NO_MODEL_RECORDED },
       { model_json: NO_MODEL_RECORDED },
@@ -88,7 +91,7 @@ test("migration 0006 repairs existing installations automatically", () => {
       sqlite
         .query("SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1")
         .get(),
-    ).toEqual({ created_at: migrations[6]!.folderMillis });
+    ).toEqual({ created_at: migrations[7]!.folderMillis });
     expect(sqlite.inTransaction).toBe(false);
   } finally {
     sqlite.close();

@@ -25,12 +25,14 @@ import {
 } from "libocto";
 import {
   createSession,
-  deleteHistoryNodes,
+  hasHistoryItems,
   HistoryNode,
-  insertHistoryItems,
   overwriteLlmIrNode,
   latestModelJson,
   HistoryItem,
+  type NonEmptyHistoryItems,
+  rewindActiveHistoryPath,
+  updateActiveHistoryPath,
   Session,
   SessionNotFoundError,
 } from "./session-history/index.ts";
@@ -195,14 +197,16 @@ export function inputFieldAvailable(
 function appendAndPersistHistory(
   session: Session,
   prevHistory: readonly HistoryNode[],
-  itemsToInsert: HistoryItem[],
+  itemsToInsert: NonEmptyHistoryItems,
   model: ModelConfig,
 ): HistoryNode[] {
-  const parentNodeId = prevHistory.at(-1)?.nodeId ?? null;
-  return [
-    ...prevHistory,
-    ...insertHistoryItems(session, parentNodeId, itemsToInsert, serializeModelJson(model)),
-  ];
+  return updateActiveHistoryPath({
+    session,
+    history: prevHistory,
+    startIndex: prevHistory.length,
+    itemsToInsert,
+    modelJson: serializeModelJson(model),
+  });
 }
 
 // The inflight mirror belongs to the root conversation; child streams only tick the byte
@@ -261,28 +265,45 @@ export const useAppStore = create<UiState>((set, get) => {
       return mode.mode === "live" && mode.trajectory.instance === instance;
     };
 
+    const handlePersistenceError = (error: unknown): boolean => {
+      if (!(error instanceof SessionNotFoundError)) return false;
+      const sessionNotFound = error;
+      set(state =>
+        state.sessionMode.mode !== "live"
+          ? {}
+          : {
+              sessionMode: {
+                mode: "lost",
+                config: state.sessionMode.config,
+                transport: state.sessionMode.transport,
+                trajectory: state.sessionMode.trajectory,
+                sessionId: session.metadata.sessionId,
+                sessionLostError: sessionNotFound.message,
+              },
+            },
+      );
+      exitController.abort();
+      return true;
+    };
+
     const gateState: OctoGateState = {
       rejectionTx: null,
       whitelistState: get().whitelistState,
     };
 
     const insertIrs = (irs: OctoIR[]) => {
-      if (irs.length === 0) return;
-      const start = get().history.length;
+      const items = irs.map<HistoryItem>(ir => ({ type: "llm-ir", ir }));
+      if (!hasHistoryItems(items)) return;
+      const startIndex = get().history.length;
       set(state => {
         return {
-          history: appendAndPersistHistory(
-            session,
-            state.history,
-            irs.map(ir => ({ type: "llm-ir", ir })),
-            currentModel(),
-          ),
+          history: appendAndPersistHistory(session, state.history, items, currentModel()),
           inflightResponse: null,
         };
       });
       // One database transaction for the entire commit; retain every IR's node identity
       // for rewinds and subsequent nested-trajectory overwrites.
-      for (const node of get().history.slice(start)) {
+      for (const node of get().history.slice(startIndex)) {
         if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
       }
     };
@@ -440,59 +461,49 @@ export const useAppStore = create<UiState>((set, get) => {
               if (node == null) {
                 insertIrs([trajectory]);
               } else {
-                const overwritten = overwriteLlmIrNode(node.nodeId, trajectory);
-                if (!overwritten.success) throw new Error(overwritten.error);
                 const updated: HistoryNode = { ...node, type: "llm-ir", ir: trajectory };
+                const history = get().history.map(item =>
+                  item.nodeId === node.nodeId ? updated : item,
+                );
+                const overwritten = overwriteLlmIrNode(updated, history);
+                if (!overwritten.success) throw new Error(overwritten.error);
                 irNodeMap.set(trajectory, updated);
-                set(state => ({
-                  history: state.history.map(item =>
-                    item.nodeId === node.nodeId ? updated : item,
-                  ),
-                }));
+                set({ history });
               }
             }
           } catch (e) {
-            if (e instanceof SessionNotFoundError) {
-              set(state =>
-                state.sessionMode.mode !== "live"
-                  ? {}
-                  : {
-                      sessionMode: {
-                        mode: "lost",
-                        config: state.sessionMode.config,
-                        transport: state.sessionMode.transport,
-                        trajectory: state.sessionMode.trajectory,
-                        sessionId: session.metadata.sessionId,
-                        sessionLostError: e.message,
-                      },
-                    },
-              );
-              exitController.abort();
-              return;
-            }
+            if (handlePersistenceError(e)) return;
             throw e;
           }
         },
         rewind: ({ removed, content }) => {
           if (!isCurrent()) return;
           if (removed.length > 0) {
-            const first = irNodeMap.get(removed[0]);
-            if (first == null) throw new Error("rewind target is missing from history");
-            const start = get().history.findIndex(node => node.nodeId === first.nodeId);
-            const trimmed = get().history.slice(start);
-            // Dropping the trimmed rows keeps a fresh append legal (one root per tree) and
-            // stops rewound turns from resurrecting on session reload.
-            deleteHistoryNodes(trimmed.map(node => node.nodeId));
-            set(state => {
+            const rewindDraft = (state: UiState) => {
               const textParts = content?.filter(part => part.type === "text") || [];
               const images = content?.filter(part => part.type === "image") || [];
               return {
-                history: state.history.slice(0, start),
                 query: textParts.map(item => item.content).join(""),
                 attachedImages: images.map(item => item.image),
                 inputResetNonce: state.inputResetNonce + 1,
               };
-            });
+            };
+            try {
+              const first = irNodeMap.get(removed[0]);
+              if (first == null) throw new Error("rewind target is missing from history");
+              const currentHistory = get().history;
+              const startIndex = currentHistory.findIndex(node => node.nodeId === first.nodeId);
+              // Moving the active path retains the old branch without resurrecting it on reload.
+              const history = rewindActiveHistoryPath({
+                session,
+                history: currentHistory,
+                startIndex,
+              });
+              set(state => ({ history, ...rewindDraft(state) }));
+            } catch (e) {
+              if (!handlePersistenceError(e)) throw e;
+              set(rewindDraft);
+            }
             return;
           }
           set(state => {

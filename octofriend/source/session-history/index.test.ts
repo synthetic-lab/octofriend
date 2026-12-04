@@ -1,14 +1,29 @@
 import { describe, expect, it } from "bun:test";
+import { eq } from "drizzle-orm";
 import { db } from "../db/db.ts";
-import { historyItems, llmIrs, notifications } from "./schema/session-history-schema.ts";
+import { expectExists } from "../db/query.ts";
+import {
+  historyItems,
+  launches,
+  llmIrs,
+  localLaunches,
+  notifications,
+  treeNodes,
+  trees,
+} from "./schema/session-history-schema.ts";
 import {
   createSession,
   deleteSession,
-  insertHistoryItems,
   latestModelJson,
+  listSessions,
   loadSession,
+  rewindActiveHistoryPath,
+  updateActiveHistoryPath,
   SessionNotFoundError,
   type HistoryItem,
+  type HistoryNode,
+  type NonEmptyHistoryItems,
+  type Session,
 } from "./index.ts";
 import { NO_MODEL_RECORDED, serializeModelJson } from "./model-json.ts";
 import type { ModelConfig } from "../config.ts";
@@ -47,7 +62,13 @@ function countRows() {
 describe("deleteSession", () => {
   it("deletes an existing session", () => {
     const session = createSession("/test/delete-session", LOCAL_CLI_ARGS);
-    insertHistoryItems(session, null, [userMessage("Delete me")], TEST_MODEL_JSON);
+    updateActiveHistoryPath({
+      session,
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Delete me")],
+      modelJson: TEST_MODEL_JSON,
+    });
     const sessionId = session.metadata.sessionId;
     expect(sessionId).not.toBeNull();
 
@@ -58,24 +79,26 @@ describe("deleteSession", () => {
 
   it("reports a deleted session before inserting more history", () => {
     const session = createSession("/test/stale-session", LOCAL_CLI_ARGS);
-    const history = insertHistoryItems(
+    const history = updateActiveHistoryPath({
       session,
-      null,
-      [userMessage("Initial message")],
-      TEST_MODEL_JSON,
-    );
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Initial message")],
+      modelJson: TEST_MODEL_JSON,
+    });
     const sessionId = session.metadata.sessionId;
     expect(sessionId).not.toBeNull();
     expect(deleteSession(sessionId!)).toBe(true);
 
     let thrown: unknown;
     try {
-      insertHistoryItems(
+      updateActiveHistoryPath({
         session,
-        history.at(-1)!.nodeId,
-        [userMessage("Late message")],
-        TEST_MODEL_JSON,
-      );
+        history,
+        startIndex: history.length,
+        itemsToInsert: [userMessage("Late message")],
+        modelJson: TEST_MODEL_JSON,
+      });
     } catch (error) {
       thrown = error;
     }
@@ -91,12 +114,16 @@ describe("deleteSession", () => {
     const session = createSession("/test/delete-payloads", LOCAL_CLI_ARGS);
     const baseline = countRows();
 
-    insertHistoryItems(
+    updateActiveHistoryPath({
       session,
-      null,
-      [userMessage("Garbage collect me"), { type: "notification", content: "and me" }],
-      TEST_MODEL_JSON,
-    );
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [
+        userMessage("Garbage collect me"),
+        { type: "notification", content: "and me" },
+      ],
+      modelJson: TEST_MODEL_JSON,
+    });
     expect(countRows()).toEqual({
       historyItems: baseline.historyItems + 2,
       llmIrs: baseline.llmIrs + 1,
@@ -109,9 +136,21 @@ describe("deleteSession", () => {
 
   it("leaves other sessions' history rows intact", () => {
     const keep = createSession("/test/keep-session", LOCAL_CLI_ARGS);
-    insertHistoryItems(keep, null, [userMessage("Keep me")], TEST_MODEL_JSON);
+    updateActiveHistoryPath({
+      session: keep,
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Keep me")],
+      modelJson: TEST_MODEL_JSON,
+    });
     const drop = createSession("/test/drop-session", LOCAL_CLI_ARGS);
-    insertHistoryItems(drop, null, [userMessage("Drop me")], TEST_MODEL_JSON);
+    updateActiveHistoryPath({
+      session: drop,
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Drop me")],
+      modelJson: TEST_MODEL_JSON,
+    });
 
     expect(deleteSession(drop.metadata.sessionId!)).toBe(true);
 
@@ -126,11 +165,275 @@ describe("deleteSession", () => {
   });
 });
 
+it("resumes inserts and trims from a client that does not write the active path", () => {
+  const sessionId = crypto.randomUUID();
+  const tree = db()
+    .insert(trees)
+    .values({ name: sessionId, cwd: "/test/legacy-head" })
+    .returning()
+    .get();
+  const local = db().insert(localLaunches).values({ unchained: false }).returning().get();
+  const launch = db().insert(launches).values({ localLaunchId: local.id }).returning().get();
+  const append = (parentId: number | null) =>
+    db().transaction(tx => {
+      const payload = tx.insert(notifications).values({ content: "Legacy item" }).returning().get();
+      const item = tx
+        .insert(historyItems)
+        .values({ notificationId: payload.id, modelJson: TEST_MODEL_JSON })
+        .returning()
+        .get();
+      return tx
+        .insert(treeNodes)
+        .values({
+          treeId: tree.id,
+          launchId: launch.id,
+          historyItemId: item.id,
+          isLeaf: true,
+          parentId,
+        })
+        .returning({ id: treeNodes.id })
+        .get().id;
+    });
+
+  const root = append(null);
+  const child = append(root);
+  const leaf = append(child);
+  expect(loadSession(sessionId)?.history.map(node => node.nodeId)).toEqual([root, child, leaf]);
+  db().delete(treeNodes).where(eq(treeNodes.id, child)).run();
+  expect(loadSession(sessionId)?.history.map(node => node.nodeId)).toEqual([root]);
+});
+
+it("resumes the last tab to write and keeps both branches", () => {
+  const cwd = "/test/two-tabs";
+  const append = (
+    session: Session,
+    history: readonly HistoryNode[],
+    itemsToInsert: NonEmptyHistoryItems,
+  ) =>
+    updateActiveHistoryPath({
+      session,
+      history,
+      startIndex: history.length,
+      itemsToInsert,
+      modelJson: TEST_MODEL_JSON,
+    });
+  const tabA = createSession(cwd, LOCAL_CLI_ARGS);
+  const original = append(tabA, [], [userMessage("First"), userMessage("Second")]);
+  const sessionId = expectExists(tabA.metadata.sessionId);
+  const tabB = expectExists(loadSession(sessionId));
+
+  const prefix = rewindActiveHistoryPath({ session: tabA, history: original, startIndex: 1 });
+  const unchanged = rewindActiveHistoryPath({
+    session: tabB.session,
+    history: tabB.history,
+    startIndex: tabB.history.length,
+  });
+  expect(unchanged).toEqual(tabB.history);
+  expect(loadSession(sessionId)?.history).toEqual(prefix);
+  const continued = append(tabB.session, tabB.history, [userMessage("From B")]);
+  expect(loadSession(sessionId)?.history).toEqual(continued);
+  const edited = append(tabA, prefix, [userMessage("From A")]);
+  expect(loadSession(sessionId)?.history).toEqual(edited);
+
+  const rewound = rewindActiveHistoryPath({
+    session: tabB.session,
+    history: continued,
+    startIndex: original.length,
+  });
+  expect(loadSession(sessionId)?.history).toEqual(rewound);
+  expect(listSessions(cwd).map(row => row.preview)).toEqual(["Second"]);
+  const nodes = db()
+    .select({ id: treeNodes.id, parentId: treeNodes.parentId })
+    .from(treeNodes)
+    .where(eq(treeNodes.treeId, expectExists(tabA.treeId)))
+    .orderBy(treeNodes.id)
+    .all();
+  expect(nodes).toEqual([
+    { id: original[0].nodeId, parentId: null },
+    { id: original[1].nodeId, parentId: original[0].nodeId },
+    { id: continued[2].nodeId, parentId: original[1].nodeId },
+    { id: edited[1].nodeId, parentId: original[0].nodeId },
+  ]);
+});
+
+it("starts a new session for a root replacement and retains the original branch", () => {
+  const session = createSession("/test/branched-edit", LOCAL_CLI_ARGS);
+  const original = updateActiveHistoryPath({
+    session,
+    history: [],
+    startIndex: 0,
+    itemsToInsert: [userMessage("Original"), { type: "notification", content: "Later" }],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const originalSessionId = session.metadata.sessionId!;
+  const originalTreeId = session.treeId;
+  const edited = updateActiveHistoryPath({
+    session,
+    history: original,
+    startIndex: 0,
+    itemsToInsert: [userMessage("Edited")],
+    modelJson: TEST_MODEL_JSON,
+  });
+
+  const editedSessionId = session.metadata.sessionId!;
+  expect(editedSessionId).not.toBe(originalSessionId);
+  expect(loadSession(originalSessionId)?.history).toEqual(original);
+  expect(loadSession(editedSessionId)?.history).toEqual(edited);
+  expect(
+    db()
+      .select({ id: treeNodes.id, parentId: treeNodes.parentId, treeId: treeNodes.treeId })
+      .from(treeNodes)
+      .all(),
+  ).toEqual(
+    expect.arrayContaining([
+      { id: original[0].nodeId, parentId: null, treeId: originalTreeId },
+      { id: original[1].nodeId, parentId: original[0].nodeId, treeId: originalTreeId },
+      { id: edited[0].nodeId, parentId: null, treeId: session.treeId },
+    ]),
+  );
+});
+
+it("reloads a pure partial rewind without deleting the old leaf or changing sessions", async () => {
+  const session = createSession("/test/branched-rewind", LOCAL_CLI_ARGS);
+  const original = updateActiveHistoryPath({
+    session,
+    history: [],
+    startIndex: 0,
+    itemsToInsert: [userMessage("Original"), { type: "notification", content: "Later" }],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const sessionId = session.metadata.sessionId!;
+  const resumed = expectExists(loadSession(sessionId));
+  const launchCount = await db().$count(launches);
+  const rewound = rewindActiveHistoryPath({
+    session: resumed.session,
+    history: resumed.history,
+    startIndex: 1,
+  });
+
+  expect(rewound).toEqual(original.slice(0, 1));
+  expect(resumed.session.metadata.sessionId).toBe(sessionId);
+  expect(loadSession(sessionId)?.history).toEqual(rewound);
+  expect(await db().$count(launches)).toBe(launchCount);
+  expect(db().select({ id: treeNodes.id }).from(treeNodes).all()).toContainEqual({
+    id: original[1].nodeId,
+  });
+});
+
+it("lazily creates a new session after a full root rewind and another message", () => {
+  const session = createSession("/test/full-rewind", LOCAL_CLI_ARGS);
+  const original = updateActiveHistoryPath({
+    session,
+    history: [],
+    startIndex: 0,
+    itemsToInsert: [userMessage("Original"), { type: "notification", content: "Later" }],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const originalSessionId = session.metadata.sessionId!;
+
+  const rewound = rewindActiveHistoryPath({ session, history: original, startIndex: 0 });
+
+  expect(rewound).toEqual([]);
+  expect(session).toMatchObject({ metadata: { sessionId: null }, treeId: null, launchId: null });
+  expect(loadSession(originalSessionId)?.history).toEqual(original);
+
+  const next = updateActiveHistoryPath({
+    session,
+    history: rewound,
+    startIndex: 0,
+    itemsToInsert: [userMessage("Next")],
+    modelJson: TEST_MODEL_JSON,
+  });
+
+  const nextSessionId = session.metadata.sessionId!;
+  expect(nextSessionId).not.toBe(originalSessionId);
+  expect(loadSession(originalSessionId)?.history).toEqual(original);
+  expect(loadSession(nextSessionId)?.history).toEqual(next);
+});
+
+it("keeps the original live session intact when a root replacement fails", () => {
+  const session = createSession("/test/root-edit-failure", LOCAL_CLI_ARGS);
+  const original = updateActiveHistoryPath({
+    session,
+    history: [],
+    startIndex: 0,
+    itemsToInsert: [userMessage("Original")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const originalSessionId = session.metadata.sessionId!;
+  const originalMetadata = session.metadata;
+  const originalTreeId = session.treeId;
+  const originalLaunchId = session.launchId;
+  const rootEdit = {
+    session,
+    history: original,
+    startIndex: 0,
+    itemsToInsert: [userMessage("Edited")] satisfies NonEmptyHistoryItems,
+    modelJson: TEST_MODEL_JSON,
+  };
+
+  db().run(`CREATE TEMP TRIGGER reject_root_edit BEFORE INSERT ON tree_nodes
+    BEGIN SELECT RAISE(ABORT, 'Cannot insert edited message'); END`);
+  try {
+    expect(() => updateActiveHistoryPath(rootEdit)).toThrow("Cannot insert edited message");
+  } finally {
+    db().run("DROP TRIGGER reject_root_edit");
+  }
+
+  expect(session.metadata).toEqual(originalMetadata);
+  expect(session.treeId).toBe(originalTreeId);
+  expect(session.launchId).toBe(originalLaunchId);
+  expect(loadSession(originalSessionId)?.history).toEqual(original);
+
+  const edited = updateActiveHistoryPath(rootEdit);
+  expect(session.metadata.sessionId).not.toBe(originalSessionId);
+  expect(loadSession(originalSessionId)?.history).toEqual(original);
+  expect(loadSession(session.metadata.sessionId!)?.history).toEqual(edited);
+});
+
+it("starts a new session for a root edit after a concurrent writer extends the original", () => {
+  const session = createSession("/test/concurrent-root-edit", LOCAL_CLI_ARGS);
+  const original = updateActiveHistoryPath({
+    session,
+    history: [],
+    startIndex: 0,
+    itemsToInsert: [userMessage("Original")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const originalSessionId = session.metadata.sessionId!;
+  const other = loadSession(originalSessionId)!;
+  const otherHistory = updateActiveHistoryPath({
+    session: other.session,
+    history: other.history,
+    startIndex: other.history.length,
+    itemsToInsert: [{ type: "notification", content: "Other writer" }],
+    modelJson: TEST_MODEL_JSON,
+  });
+
+  const edited = updateActiveHistoryPath({
+    session,
+    history: original,
+    startIndex: 0,
+    itemsToInsert: [userMessage("Edited")],
+    modelJson: TEST_MODEL_JSON,
+  });
+
+  expect(session.metadata.sessionId).not.toBe(originalSessionId);
+  expect(loadSession(originalSessionId)?.history).toEqual(otherHistory);
+  expect(loadSession(session.metadata.sessionId!)?.history).toEqual(edited);
+});
+
 describe("model identifiers", () => {
   it("persists the serialized model on history nodes", () => {
     const session = createSession("/test/model-json", LOCAL_CLI_ARGS);
     const smartModelJson = serializeModelJson(testModel("smart-model"));
-    insertHistoryItems(session, null, [userMessage("Hello")], smartModelJson);
+    updateActiveHistoryPath({
+      session,
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Hello")],
+      modelJson: smartModelJson,
+    });
     const sessionId = session.metadata.sessionId!;
 
     const loaded = loadSession(sessionId);
@@ -143,8 +446,20 @@ describe("model identifiers", () => {
     const session = createSession("/test/model-switch", LOCAL_CLI_ARGS);
     const smartModelJson = serializeModelJson(testModel("smart-model"));
     const fastModelJson = serializeModelJson(testModel("fast-model"));
-    const first = insertHistoryItems(session, null, [userMessage("Hello")], smartModelJson);
-    insertHistoryItems(session, first.at(-1)!.nodeId, [userMessage("Switch")], fastModelJson);
+    const first = updateActiveHistoryPath({
+      session,
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Hello")],
+      modelJson: smartModelJson,
+    });
+    updateActiveHistoryPath({
+      session,
+      history: first,
+      startIndex: first.length,
+      itemsToInsert: [userMessage("Switch")],
+      modelJson: fastModelJson,
+    });
     const sessionId = session.metadata.sessionId!;
 
     const loaded = loadSession(sessionId)!;
@@ -154,7 +469,13 @@ describe("model identifiers", () => {
 
   it("treats the legacy sentinel as no recorded model", () => {
     const session = createSession("/test/model-legacy", LOCAL_CLI_ARGS);
-    insertHistoryItems(session, null, [userMessage("Hello")], NO_MODEL_RECORDED);
+    updateActiveHistoryPath({
+      session,
+      history: [],
+      startIndex: 0,
+      itemsToInsert: [userMessage("Hello")],
+      modelJson: NO_MODEL_RECORDED,
+    });
     const sessionId = session.metadata.sessionId!;
 
     const loaded = loadSession(sessionId)!;

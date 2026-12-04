@@ -16,6 +16,7 @@ export const trees = sqliteTable(
     id: integer().primaryKey({ autoIncrement: true }),
     name: text().notNull().unique(),
     cwd: text().notNull(),
+    activePathNodeId: integer(),
     updatedAt: integer()
       .notNull()
       .$onUpdate(() => Date.now()),
