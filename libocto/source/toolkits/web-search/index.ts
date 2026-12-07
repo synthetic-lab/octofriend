@@ -1,6 +1,7 @@
 import { t } from "structural";
 import { TOOL_BUILDER } from "../tool-def.ts";
-import { ok, attempt } from "../../result.ts";
+import { err, ok, attempt } from "../../result.ts";
+import { fetcher } from "../../fetch.ts";
 
 export type ResolvedSearchConfig = {
   url: string;
@@ -41,7 +42,7 @@ or to find data that was created after your training knowledge date cutoff.
       async run({ signal, toolCall }) {
         const query = toolCall.parsed.arguments.query;
         return attempt(`Web search failed: ${query}`, async () => {
-          const response = await fetch(searchConf.url, {
+          const response = await fetcher.fetch(searchConf.url, {
             headers: {
               authorization: `Bearer ${searchConf.key}`,
             },
@@ -51,6 +52,14 @@ or to find data that was created after your training knowledge date cutoff.
             }),
             signal,
           });
+          if (!response.ok) {
+            const body = await response.text().catch(() => "");
+            const trimmed = body.trim();
+            return err(
+              `Web search failed: status code ${response.status}` +
+                (trimmed.length > 0 ? `\n${trimmed}` : ""),
+            );
+          }
           const json = await response.json();
           const results = SearchResultsSchema.slice(json);
           const content = results.results.map(entry => JSON.stringify(entry)).join("\n");

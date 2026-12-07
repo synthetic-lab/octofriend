@@ -10,7 +10,7 @@ import {
   refreshCodexOAuthTokens,
   startCodexDeviceAuthorization,
 } from "./codex-oauth.ts";
-import { fetchDeps } from "./fetch.ts";
+import { fetcher } from "libocto";
 
 type FetchArgs = Parameters<typeof globalThis.fetch>;
 
@@ -53,7 +53,7 @@ describe("codex oauth", () => {
       });
     });
 
-    await withMock(fetchDeps, "fetch", fetch, async () => {
+    await withMock(fetcher, "fetch", fetch, async () => {
       const result = await startCodexDeviceAuthorization();
 
       expect(result.success).toBe(true);
@@ -74,7 +74,7 @@ describe("codex oauth", () => {
   it("validates malformed device authorization responses", async () => {
     const fetch = asFetch(async () => jsonResponse({ user_code: "ABCD-EFGH" }));
 
-    await withMock(fetchDeps, "fetch", fetch, async () => {
+    await withMock(fetcher, "fetch", fetch, async () => {
       const result = await startCodexDeviceAuthorization();
 
       expect(result.success).toBe(false);
@@ -102,7 +102,7 @@ describe("codex oauth", () => {
       return responses.shift()!;
     });
 
-    await withMock(fetchDeps, "fetch", fetch, async () => {
+    await withMock(fetcher, "fetch", fetch, async () => {
       const result = await pollCodexDeviceAuthorization({
         deviceAuthId: "device-1",
         userCode: "ABCD-EFGH",
@@ -134,7 +134,7 @@ describe("codex oauth", () => {
       }),
     );
 
-    await withMock(fetchDeps, "fetch", fetch, async () => {
+    await withMock(fetcher, "fetch", fetch, async () => {
       const result = await refreshCodexOAuthTokens({
         access: "old-access-token",
         refresh: "refresh-token",

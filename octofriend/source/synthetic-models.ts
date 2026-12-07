@@ -1,4 +1,4 @@
-import { fetchDeps } from "./fetch.ts";
+import { fetcher } from "libocto";
 import { t } from "structural";
 import { SYNTHETIC_PROVIDER, type ProviderModelConfig } from "./providers.ts";
 
@@ -30,7 +30,7 @@ const CatalogSchema = t.subtype({
 export async function loadSyntheticModels(signal: AbortSignal): Promise<SyntheticModel[]> {
   let json: unknown;
   try {
-    const response = await fetchDeps.fetch(`${SYNTHETIC_PROVIDER.baseUrl}/models`, {
+    const response = await fetcher.fetch(`${SYNTHETIC_PROVIDER.baseUrl}/models`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
     });
     if (!response.ok) return [];

@@ -15,6 +15,7 @@ export * from "./permissions.ts";
 export * from "./system-prompt.ts";
 export { lowerMessages, meaningfulTailIR } from "./ir-operations.ts";
 export { timeout } from "./signals.ts";
+export { fetcher } from "./fetch.ts";
 export { BackgroundProcessManager, type BackgroundProcess } from "./background-process.ts";
 
 export * as protocols from "./protocols/index.ts";

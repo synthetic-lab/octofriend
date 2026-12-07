@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { withMock } from "antipattern";
-import { fetchDeps } from "./fetch.ts";
+import { fetcher } from "libocto";
 import { loadSyntheticModels } from "./synthetic-models.ts";
 
 describe("Synthetic catalog", () => {
   it("lists only live models with the recommended alias first, exact context sizes, and image support", async () => {
     await withMock(
-      fetchDeps,
+      fetcher,
       "fetch",
       async (url, init) => {
         expect(url).toBe("https://api.synthetic.new/openai/v1/models");
@@ -77,7 +77,7 @@ describe("Synthetic catalog", () => {
   it("propagates cancellation", async () => {
     const controller = new AbortController();
     await withMock(
-      fetchDeps,
+      fetcher,
       "fetch",
       async (_url, init) => {
         controller.abort();
@@ -102,7 +102,7 @@ describe("Synthetic catalog", () => {
   ]) {
     it("returns no models for manual entry when the catalog is unavailable", async () => {
       await withMock(
-        fetchDeps,
+        fetcher,
         "fetch",
         async () => response(),
         async () => {
