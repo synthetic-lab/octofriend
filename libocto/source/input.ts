@@ -4,15 +4,13 @@
  */
 export class Input<T> {
   private buffered: T[] = [];
-  private waiter: (() => void) | null = null;
+  private waiters: Array<() => void> = [];
 
   push(t: T): void {
     this.buffered.push(t);
-    if (this.waiter != null) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter();
-    }
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const waiter of waiters) waiter();
   }
 
   take(): T[] {
@@ -26,7 +24,7 @@ export class Input<T> {
   async wait(): Promise<void> {
     if (this.buffered.length > 0) return;
     return new Promise(resolve => {
-      this.waiter = resolve;
+      this.waiters.push(resolve);
     });
   }
 }
