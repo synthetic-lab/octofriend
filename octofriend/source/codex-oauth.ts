@@ -7,8 +7,7 @@ import { t } from "structural";
 import { registry } from "antipattern";
 import { fileExists } from "./fs-utils.ts";
 import { spawnBrowser } from "./browser-spawn.ts";
-import { fetchDeps } from "./fetch.ts";
-import { err, errorToString, ok, type Result } from "libocto";
+import { err, errorToString, fetcher, ok, type Result } from "libocto";
 
 export const CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 export const CODEX_OAUTH_ISSUER = "https://auth.openai.com";
@@ -115,7 +114,7 @@ export async function startCodexDeviceAuthorization(): Promise<
   Result<CodexDeviceAuthorization, string>
 > {
   const response = await captureAsync("Codex device authorization request failed", () =>
-    fetchDeps.fetch(`${CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode`, {
+    fetcher.fetch(`${CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -156,7 +155,7 @@ export async function pollCodexDeviceAuthorization(
 ): Promise<Result<CodexOAuthTokens, string>> {
   while (!signal?.aborted) {
     const response = await captureAsync("Codex device authorization polling failed", () =>
-      fetchDeps.fetch(`${CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/token`, {
+      fetcher.fetch(`${CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/token`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -210,7 +209,7 @@ export async function refreshCodexOAuthTokens(
   tokens: CodexOAuthTokens,
 ): Promise<Result<CodexOAuthTokens, string>> {
   const response = await captureAsync("Codex token refresh request failed", () =>
-    fetchDeps.fetch(`${CODEX_OAUTH_ISSUER}/oauth/token`, {
+    fetcher.fetch(`${CODEX_OAUTH_ISSUER}/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -263,7 +262,7 @@ async function exchangeCodexAuthorizationCode(
   options: { requireRefreshToken: boolean },
 ): Promise<Result<CodexOAuthTokens, string>> {
   const response = await captureAsync("Codex token exchange request failed", () =>
-    fetchDeps.fetch(`${CODEX_OAUTH_ISSUER}/oauth/token`, {
+    fetcher.fetch(`${CODEX_OAUTH_ISSUER}/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({

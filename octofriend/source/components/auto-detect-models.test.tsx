@@ -5,7 +5,7 @@ import TextInput from "./text-input.tsx";
 import TestRenderer, { act } from "react-test-renderer";
 import { expect, it, mock } from "bun:test";
 import { withMock } from "antipattern";
-import { fetchDeps } from "../fetch.ts";
+import { fetcher } from "libocto";
 import { loadSyntheticModels } from "../synthetic-models.ts";
 import type { SyntheticModel } from "../synthetic-models.ts";
 import { keyboardDeps } from "../hooks/use-keyboard.ts";
@@ -27,7 +27,7 @@ it("hides alias backing models while keeping distinct models with the same displ
       () => {},
       async () => {
         await withMock(
-          fetchDeps,
+          fetcher,
           "fetch",
           async () => {
             catalogRequests++;
@@ -240,7 +240,7 @@ for (const alreadyAdded of [false, true]) {
         () => {},
         async () => {
           await withMock(
-            fetchDeps,
+            fetcher,
             "fetch",
             async () => new Response("Unavailable", { status: 503 }),
             async () => {

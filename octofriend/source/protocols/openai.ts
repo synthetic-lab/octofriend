@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { APP_METADATA } from "../config.ts";
-import { fetchDeps } from "../fetch.ts";
+import { fetcher } from "libocto";
 
 export const CODEX_API_BASE_URL = "https://chatgpt.com/backend-api/codex";
 
@@ -28,7 +28,7 @@ export function getCodexOpenaiClient({
       const headers = new Headers(init?.headers);
       headers.set("Authorization", `Bearer ${oauthToken}`);
       if (accountId) headers.set("ChatGPT-Account-Id", accountId);
-      return fetchDeps.fetch(input, { ...init, headers });
+      return fetcher.fetch(input, { ...init, headers });
     },
   });
 }
