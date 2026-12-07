@@ -17,6 +17,7 @@
     "exec:prod": "NODE_ENV=production bun octofriend/source/cli/bin.ts",
     "test": "bun run --parallel --workspaces test",
     "test:run": "bun run --workspaces test:run",
+    "typecheck": "tsc -p libocto/tsconfig.json --noEmit && tsc -p octofriend/tsconfig.json",
     "preview": "bun run --cwd octofriend preview",
     "compile": "bun run --cwd octofriend compile",
     "compile:production": "bun run --cwd octofriend compile:production",

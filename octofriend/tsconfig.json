@@ -1,4 +1,35 @@
 {
-  "extends": "../tsconfig.json",
-  "include": ["source", "demos", "scripts", "training", "*.ts"]
+  "include": ["source", "demos", "*.ts", "training", "scripts"],
+  "exclude": ["training/repos", "training/fix-json/json-repos", "**/node_modules", "**/dist"],
+  "compilerOptions": {
+    "types": ["bun-types"],
+    "skipLibCheck": true,
+    "outDir": "dist",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "moduleDetection": "force",
+    "target": "esnext",
+    "lib": [
+      "DOM",
+      "DOM.Iterable",
+      "ESNext.Disposable",
+      "ES2022" // Node.js 18
+    ],
+    "resolveJsonModule": true,
+    "jsx": "react",
+    "declaration": true,
+    "newLine": "lf",
+    "stripInternal": true,
+    "strict": true,
+    "noErrorTruncation": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noUncheckedSideEffectImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "rewriteRelativeImportExtensions": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  }
 }

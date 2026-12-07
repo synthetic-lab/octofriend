@@ -58,9 +58,11 @@ jobs:
 
       - run: bun run lint
 
-      - run: bun x tsc --noEmit
+      - run: bun run typecheck
 
       - run: bun run test:run
+
+      - run: bun run --cwd libocto build
 
       - run: bun run compile:production -- --all
 

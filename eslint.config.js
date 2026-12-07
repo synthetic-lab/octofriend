@@ -240,6 +240,7 @@ export default tseslint.config(
     files: [
       "octofriend/build.ts",
       "octofriend/scripts/**",
+      "libocto/scripts/**",
       "octofriend/demos/**",
       "**/*.test.ts",
       "**/*.test.tsx",

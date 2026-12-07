@@ -22,7 +22,7 @@ jobs:
 
       - run: bun run lint
 
-      - run: bun x tsc --noEmit
+      - run: bun run typecheck
 
       - run: bun run test:run
 
