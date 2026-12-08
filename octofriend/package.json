@@ -37,7 +37,7 @@
     "ignore": "^7.0.5",
     "json-schema": "^0.4.0",
     "json5": "^2.2.3",
-    "libocto": "0.0.1",
+    "libocto": "file:../libocto",
     "marked": "^16.2.0",
     "openai": "^5.9.0",
     "paintcannon": "0.0.50",
