@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "13dba490-45b6-4da3-aede-94db5bef73e7",
+  "id": "52e21f64-e3b4-48cc-915e-1d00650de276",
   "prevId": "4af3ada5-ab90-4436-9ce8-f6323fcbc18e",
   "tables": {
     "input_history": {
@@ -396,10 +396,10 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "previews_session_id_trees_name_fk": {
-          "name": "previews_session_id_trees_name_fk",
+        "previews_session_id_sessions_name_fk": {
+          "name": "previews_session_id_sessions_name_fk",
           "tableFrom": "previews",
-          "tableTo": "trees",
+          "tableTo": "sessions",
           "columnsFrom": ["session_id"],
           "columnsTo": ["name"],
           "onDelete": "cascade",
@@ -423,6 +423,79 @@
       },
       "indexes": {},
       "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "sessions": {
+      "name": "sessions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "tree_id": {
+          "name": "tree_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "endpoint_node_id": {
+          "name": "endpoint_node_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "sessions_name_unique": {
+          "name": "sessions_name_unique",
+          "columns": ["name"],
+          "isUnique": true
+        },
+        "sessions_tree_id_idx": {
+          "name": "sessions_tree_id_idx",
+          "columns": ["tree_id"],
+          "isUnique": false
+        },
+        "sessions_endpoint_node_id_idx": {
+          "name": "sessions_endpoint_node_id_idx",
+          "columns": ["endpoint_node_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "sessions_tree_id_trees_id_fk": {
+          "name": "sessions_tree_id_trees_id_fk",
+          "tableFrom": "sessions",
+          "tableTo": "trees",
+          "columnsFrom": ["tree_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "sessions_endpoint_node_id_tree_id_tree_nodes_id_tree_id_fk": {
+          "name": "sessions_endpoint_node_id_tree_id_tree_nodes_id_tree_id_fk",
+          "tableFrom": "sessions",
+          "tableTo": "tree_nodes",
+          "columnsFrom": ["endpoint_node_id", "tree_id"],
+          "columnsTo": ["id", "tree_id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
@@ -481,16 +554,16 @@
         }
       },
       "indexes": {
+        "tree_nodes_tree_id_idx": {
+          "name": "tree_nodes_tree_id_idx",
+          "columns": ["tree_id"],
+          "isUnique": false
+        },
         "tree_nodes_one_root_unique": {
           "name": "tree_nodes_one_root_unique",
           "columns": ["tree_id"],
           "isUnique": true,
           "where": "\"tree_nodes\".\"parent_id\" IS NULL"
-        },
-        "tree_nodes_tree_id_idx": {
-          "name": "tree_nodes_tree_id_idx",
-          "columns": ["tree_id"],
-          "isUnique": false
         },
         "tree_nodes_historyItemId_unique": {
           "name": "tree_nodes_historyItemId_unique",
@@ -560,25 +633,11 @@
           "notNull": true,
           "autoincrement": true
         },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
         "cwd": {
           "name": "cwd",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "active_path_node_id": {
-          "name": "active_path_node_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "updated_at": {
@@ -590,11 +649,6 @@
         }
       },
       "indexes": {
-        "trees_name_unique": {
-          "name": "trees_name_unique",
-          "columns": ["name"],
-          "isUnique": true
-        },
         "trees_cwd_updated_at_idx": {
           "name": "trees_cwd_updated_at_idx",
           "columns": ["cwd", "\"updated_at\" DESC"],

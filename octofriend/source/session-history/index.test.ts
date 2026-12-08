@@ -8,13 +8,14 @@ import {
   llmIrs,
   localLaunches,
   notifications,
+  sessions,
   treeNodes,
   trees,
 } from "./schema/session-history-schema.ts";
 import {
   createSession,
   deleteSession,
-  latestModelJson,
+  endpointModelJson,
   listSessions,
   loadSession,
   rewindActiveHistoryPath,
@@ -65,7 +66,7 @@ describe("deleteSession", () => {
     updateActiveHistoryPath({
       session,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Delete me")],
       modelJson: TEST_MODEL_JSON,
     });
@@ -82,7 +83,7 @@ describe("deleteSession", () => {
     const history = updateActiveHistoryPath({
       session,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Initial message")],
       modelJson: TEST_MODEL_JSON,
     });
@@ -95,7 +96,7 @@ describe("deleteSession", () => {
       updateActiveHistoryPath({
         session,
         history,
-        startIndex: history.length,
+        firstDiscardedIndex: history.length,
         itemsToInsert: [userMessage("Late message")],
         modelJson: TEST_MODEL_JSON,
       });
@@ -117,7 +118,7 @@ describe("deleteSession", () => {
     updateActiveHistoryPath({
       session,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [
         userMessage("Garbage collect me"),
         { type: "notification", content: "and me" },
@@ -139,7 +140,7 @@ describe("deleteSession", () => {
     updateActiveHistoryPath({
       session: keep,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Keep me")],
       modelJson: TEST_MODEL_JSON,
     });
@@ -147,7 +148,7 @@ describe("deleteSession", () => {
     updateActiveHistoryPath({
       session: drop,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Drop me")],
       modelJson: TEST_MODEL_JSON,
     });
@@ -165,13 +166,10 @@ describe("deleteSession", () => {
   });
 });
 
-it("resumes inserts and trims from a client that does not write the active path", () => {
+it("rewinds the selected endpoint when its ancestor is deleted", () => {
   const sessionId = crypto.randomUUID();
-  const tree = db()
-    .insert(trees)
-    .values({ name: sessionId, cwd: "/test/legacy-head" })
-    .returning()
-    .get();
+  const tree = db().insert(trees).values({ cwd: "/test/legacy-head" }).returning().get();
+  db().insert(sessions).values({ name: sessionId, treeId: tree.id }).run();
   const local = db().insert(localLaunches).values({ unchained: false }).returning().get();
   const launch = db().insert(launches).values({ localLaunchId: local.id }).returning().get();
   const append = (parentId: number | null) =>
@@ -198,6 +196,8 @@ it("resumes inserts and trims from a client that does not write the active path"
   const root = append(null);
   const child = append(root);
   const leaf = append(child);
+  db().update(sessions).set({ endpointNodeId: leaf }).where(eq(sessions.name, sessionId)).run();
+  append(root);
   expect(loadSession(sessionId)?.history.map(node => node.nodeId)).toEqual([root, child, leaf]);
   db().delete(treeNodes).where(eq(treeNodes.id, child)).run();
   expect(loadSession(sessionId)?.history.map(node => node.nodeId)).toEqual([root]);
@@ -213,7 +213,7 @@ it("resumes the last tab to write and keeps both branches", () => {
     updateActiveHistoryPath({
       session,
       history,
-      startIndex: history.length,
+      firstDiscardedIndex: history.length,
       itemsToInsert,
       modelJson: TEST_MODEL_JSON,
     });
@@ -222,11 +222,15 @@ it("resumes the last tab to write and keeps both branches", () => {
   const sessionId = expectExists(tabA.metadata.sessionId);
   const tabB = expectExists(loadSession(sessionId));
 
-  const prefix = rewindActiveHistoryPath({ session: tabA, history: original, startIndex: 1 });
+  const prefix = rewindActiveHistoryPath({
+    session: tabA,
+    history: original,
+    firstDiscardedIndex: 1,
+  });
   const unchanged = rewindActiveHistoryPath({
     session: tabB.session,
     history: tabB.history,
-    startIndex: tabB.history.length,
+    firstDiscardedIndex: tabB.history.length,
   });
   expect(unchanged).toEqual(tabB.history);
   expect(loadSession(sessionId)?.history).toEqual(prefix);
@@ -238,7 +242,7 @@ it("resumes the last tab to write and keeps both branches", () => {
   const rewound = rewindActiveHistoryPath({
     session: tabB.session,
     history: continued,
-    startIndex: original.length,
+    firstDiscardedIndex: original.length,
   });
   expect(loadSession(sessionId)?.history).toEqual(rewound);
   expect(listSessions(cwd).map(row => row.preview)).toEqual(["Second"]);
@@ -254,6 +258,42 @@ it("resumes the last tab to write and keeps both branches", () => {
     { id: continued[2].nodeId, parentId: original[1].nodeId },
     { id: edited[1].nodeId, parentId: original[0].nodeId },
   ]);
+
+  append(tabA, edited, [{ type: "notification", content: "Resumed" }]);
+  expect(listSessions(cwd).map(row => row.preview)).toEqual(["From A"]);
+});
+
+it("rewinds one session independently when two sessions share an endpoint", () => {
+  const cwd = "/test/shared-endpoint";
+  const original = createSession(cwd, LOCAL_CLI_ARGS);
+  const history = updateActiveHistoryPath({
+    session: original,
+    history: [],
+    firstDiscardedIndex: 0,
+    itemsToInsert: [userMessage("First"), userMessage("Second")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const branchId = crypto.randomUUID();
+  db()
+    .insert(sessions)
+    .values({
+      name: branchId,
+      treeId: expectExists(original.treeId),
+      endpointNodeId: history[1].nodeId,
+    })
+    .run();
+  const branch = expectExists(loadSession(branchId));
+  rewindActiveHistoryPath({ ...branch, firstDiscardedIndex: 1 });
+
+  const originalId = expectExists(original.metadata.sessionId);
+  expect(loadSession(originalId)?.history).toEqual(history);
+  expect(loadSession(branchId)?.history).toEqual(history.slice(0, 1));
+  expect(listSessions(cwd)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ sessionId: originalId, preview: "Second" }),
+      expect.objectContaining({ sessionId: branchId, preview: "First" }),
+    ]),
+  );
 });
 
 it("starts a new session for a root replacement and retains the original branch", () => {
@@ -261,7 +301,7 @@ it("starts a new session for a root replacement and retains the original branch"
   const original = updateActiveHistoryPath({
     session,
     history: [],
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Original"), { type: "notification", content: "Later" }],
     modelJson: TEST_MODEL_JSON,
   });
@@ -270,7 +310,7 @@ it("starts a new session for a root replacement and retains the original branch"
   const edited = updateActiveHistoryPath({
     session,
     history: original,
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Edited")],
     modelJson: TEST_MODEL_JSON,
   });
@@ -298,7 +338,7 @@ it("reloads a pure partial rewind without deleting the old leaf or changing sess
   const original = updateActiveHistoryPath({
     session,
     history: [],
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Original"), { type: "notification", content: "Later" }],
     modelJson: TEST_MODEL_JSON,
   });
@@ -308,7 +348,7 @@ it("reloads a pure partial rewind without deleting the old leaf or changing sess
   const rewound = rewindActiveHistoryPath({
     session: resumed.session,
     history: resumed.history,
-    startIndex: 1,
+    firstDiscardedIndex: 1,
   });
 
   expect(rewound).toEqual(original.slice(0, 1));
@@ -325,13 +365,13 @@ it("lazily creates a new session after a full root rewind and another message", 
   const original = updateActiveHistoryPath({
     session,
     history: [],
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Original"), { type: "notification", content: "Later" }],
     modelJson: TEST_MODEL_JSON,
   });
   const originalSessionId = session.metadata.sessionId!;
 
-  const rewound = rewindActiveHistoryPath({ session, history: original, startIndex: 0 });
+  const rewound = rewindActiveHistoryPath({ session, history: original, firstDiscardedIndex: 0 });
 
   expect(rewound).toEqual([]);
   expect(session).toMatchObject({ metadata: { sessionId: null }, treeId: null, launchId: null });
@@ -340,7 +380,7 @@ it("lazily creates a new session after a full root rewind and another message", 
   const next = updateActiveHistoryPath({
     session,
     history: rewound,
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Next")],
     modelJson: TEST_MODEL_JSON,
   });
@@ -356,7 +396,7 @@ it("keeps the original live session intact when a root replacement fails", () =>
   const original = updateActiveHistoryPath({
     session,
     history: [],
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Original")],
     modelJson: TEST_MODEL_JSON,
   });
@@ -367,7 +407,7 @@ it("keeps the original live session intact when a root replacement fails", () =>
   const rootEdit = {
     session,
     history: original,
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Edited")] satisfies NonEmptyHistoryItems,
     modelJson: TEST_MODEL_JSON,
   };
@@ -396,7 +436,7 @@ it("starts a new session for a root edit after a concurrent writer extends the o
   const original = updateActiveHistoryPath({
     session,
     history: [],
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Original")],
     modelJson: TEST_MODEL_JSON,
   });
@@ -405,7 +445,7 @@ it("starts a new session for a root edit after a concurrent writer extends the o
   const otherHistory = updateActiveHistoryPath({
     session: other.session,
     history: other.history,
-    startIndex: other.history.length,
+    firstDiscardedIndex: other.history.length,
     itemsToInsert: [{ type: "notification", content: "Other writer" }],
     modelJson: TEST_MODEL_JSON,
   });
@@ -413,7 +453,7 @@ it("starts a new session for a root edit after a concurrent writer extends the o
   const edited = updateActiveHistoryPath({
     session,
     history: original,
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Edited")],
     modelJson: TEST_MODEL_JSON,
   });
@@ -430,7 +470,7 @@ describe("model identifiers", () => {
     updateActiveHistoryPath({
       session,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Hello")],
       modelJson: smartModelJson,
     });
@@ -439,7 +479,7 @@ describe("model identifiers", () => {
     const loaded = loadSession(sessionId);
     expect(loaded).not.toBeNull();
     expect(loaded!.history.map(node => node.modelJson)).toEqual([smartModelJson]);
-    expect(latestModelJson(loaded!.history)).toBe(smartModelJson);
+    expect(endpointModelJson(loaded!.history)).toBe(smartModelJson);
   });
 
   it("resumes with the most recently persisted model", () => {
@@ -449,14 +489,14 @@ describe("model identifiers", () => {
     const first = updateActiveHistoryPath({
       session,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Hello")],
       modelJson: smartModelJson,
     });
     updateActiveHistoryPath({
       session,
       history: first,
-      startIndex: first.length,
+      firstDiscardedIndex: first.length,
       itemsToInsert: [userMessage("Switch")],
       modelJson: fastModelJson,
     });
@@ -464,7 +504,7 @@ describe("model identifiers", () => {
 
     const loaded = loadSession(sessionId)!;
     expect(loaded.history.map(node => node.modelJson)).toEqual([smartModelJson, fastModelJson]);
-    expect(latestModelJson(loaded.history)).toBe(fastModelJson);
+    expect(endpointModelJson(loaded.history)).toBe(fastModelJson);
   });
 
   it("treats the legacy sentinel as no recorded model", () => {
@@ -472,7 +512,7 @@ describe("model identifiers", () => {
     updateActiveHistoryPath({
       session,
       history: [],
-      startIndex: 0,
+      firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Hello")],
       modelJson: NO_MODEL_RECORDED,
     });
@@ -480,6 +520,6 @@ describe("model identifiers", () => {
 
     const loaded = loadSession(sessionId)!;
     expect(loaded.history.map(node => node.modelJson)).toEqual([null]);
-    expect(latestModelJson(loaded.history)).toBeNull();
+    expect(endpointModelJson(loaded.history)).toBeNull();
   });
 });

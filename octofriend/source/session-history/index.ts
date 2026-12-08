@@ -1,5 +1,5 @@
 import { ParsedCliArgs } from "../cli/cli-args.ts";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, DbTransaction, schema } from "../db/db.ts";
 import { OctoIR } from "../ir/octo-ir.ts";
 import {
@@ -12,6 +12,7 @@ import {
   notifications,
   previews,
   requestFailedItems,
+  sessions,
   treeNodes,
   trees,
 } from "./schema/session-history-schema.ts";
@@ -65,15 +66,14 @@ export type SessionSummary = {
 };
 
 export class SessionNotFoundError extends Error {
-  constructor(readonly sessionId: string | null) {
-    super(
-      sessionId == null ? "Session has no saved history." : `Session ${sessionId} does not exist.`,
-    );
+  constructor(readonly sessionId: string) {
+    super(`Session ${sessionId} does not exist.`);
     this.name = "SessionNotFoundError";
   }
 }
 
-export function latestModelJson(history: readonly HistoryNode[]): string | null {
+export function endpointModelJson(history: readonly HistoryNode[]): string | null {
+  // loadSession reads the endpoint and its model JSON in the same query.
   return history.at(-1)?.modelJson ?? null;
 }
 
@@ -88,12 +88,13 @@ export function createSession(cwd: string, cliArgs: ParsedCliArgs): Session {
 export function listSessions(cwd: string): SessionSummary[] {
   return db()
     .select({
-      sessionId: trees.name,
+      sessionId: sessions.name,
       updatedAt: trees.updatedAt,
       preview: previews.preview,
     })
-    .from(trees)
-    .leftJoin(previews, eq(previews.sessionId, trees.name))
+    .from(sessions)
+    .innerJoin(trees, eq(trees.id, sessions.treeId))
+    .leftJoin(previews, eq(previews.sessionId, sessions.name))
     .where(eq(trees.cwd, cwd))
     .orderBy(desc(trees.updatedAt))
     .all();
@@ -101,20 +102,26 @@ export function listSessions(cwd: string): SessionSummary[] {
 
 export function deleteSession(sessionId: string): boolean {
   return db().transaction(tx => {
+    const saved = tx
+      .delete(sessions)
+      .where(eq(sessions.name, sessionId))
+      .returning({ treeId: sessions.treeId })
+      .get();
+    if (saved == null) return false;
+    const { treeId } = saved;
+    const otherSession = tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(eq(sessions.treeId, treeId))
+      .get();
+    if (otherSession != null) return true;
+
     const sessionLaunches = tx
       .selectDistinct({ id: treeNodes.launchId })
-      .from(trees)
-      .innerJoin(treeNodes, eq(treeNodes.treeId, trees.id))
-      .where(eq(trees.name, sessionId))
+      .from(treeNodes)
+      .where(eq(treeNodes.treeId, treeId))
       .all();
-
-    const treeExists = tx
-      .select({ id: trees.id })
-      .from(trees)
-      .where(eq(trees.name, sessionId))
-      .get();
-    if (treeExists == null) return false;
-    tx.delete(trees).where(eq(trees.name, sessionId)).run();
+    tx.delete(trees).where(eq(trees.id, treeId)).run();
     if (sessionLaunches.length === 0) return true;
 
     const deletedLaunches = tx
@@ -157,21 +164,19 @@ export function listPreviousSessions(
 }
 
 export function loadSession(sessionId: string): LoadedSession | null {
-  const tree = loadSessionTree(sessionId);
-  if (tree == null) return null;
+  const saved = loadSessionTree(sessionId);
+  if (saved?.endpointNodeId == null) return null;
+  const { tree } = saved;
 
   const nodesById = new Map<number, SessionTreeNode>();
   for (const node of tree.nodes) nodesById.set(node.id, node);
-  if (tree.activePathNodeId == null) return null;
 
-  const activePathNode = nodesById.get(tree.activePathNodeId);
-  if (activePathNode === undefined) return null;
+  const endpointNode = nodesById.get(saved.endpointNodeId);
+  if (endpointNode === undefined) return null;
 
   const history: HistoryNode[] = [];
-  const visitedNodeIds = new Set<number>();
-  let current: SessionTreeNode | undefined = activePathNode;
+  let current: SessionTreeNode | undefined = endpointNode;
   while (current != null) {
-    visitedNodeIds.add(current.id);
     history.push(historyNodeFromRow(current));
 
     if (current.parentId == null) break;
@@ -179,7 +184,7 @@ export function loadSession(sessionId: string): LoadedSession | null {
   }
   history.reverse();
 
-  const cliArgs = cliArgsFromRow(activePathNode);
+  const cliArgs = cliArgsFromRow(endpointNode);
   return {
     session: {
       metadata: {
@@ -196,23 +201,27 @@ export function loadSession(sessionId: string): LoadedSession | null {
 
 function loadSessionTree(sessionId: string) {
   return db()
-    .query.trees.findFirst({
+    .query.sessions.findFirst({
       where: (table, { eq }) => eq(table.name, sessionId),
       with: {
-        nodes: {
+        tree: {
           with: {
-            historyItem: {
+            nodes: {
               with: {
-                requestFailedItem: true,
-                compactionFailedItem: true,
-                notification: true,
-                llmIr: true,
-              },
-            },
-            launch: {
-              with: {
-                local: true,
-                docker: true,
+                historyItem: {
+                  with: {
+                    requestFailedItem: true,
+                    compactionFailedItem: true,
+                    notification: true,
+                    llmIr: true,
+                  },
+                },
+                launch: {
+                  with: {
+                    local: true,
+                    docker: true,
+                  },
+                },
               },
             },
           },
@@ -222,7 +231,7 @@ function loadSessionTree(sessionId: string) {
     .sync();
 }
 
-type SessionTree = NonNullable<ReturnType<typeof loadSessionTree>>;
+type SessionTree = NonNullable<ReturnType<typeof loadSessionTree>>["tree"];
 type SessionTreeNode = SessionTree["nodes"][number];
 
 function historyNodeFromRow(node: SessionTreeNode): HistoryNode {
@@ -307,97 +316,101 @@ function updateSessionPreview(
     .run();
 }
 
-// If the historyItem is a user message with some non-empty text, its preview is an excerpt of that.
-function userMessagePreview(historyItem: HistoryItem): string | null {
-  if (historyItem.type !== "llm-ir" || historyItem.ir.role !== "user") return null;
-  const text = historyItem.ir.content.find(part => part.type === "text")?.content;
-  return text ? excerpt(text) : null;
+// If the historyItem is a user message with some non-empty text update the session's preview to be an excerpt of that.
+function maybeUpdateSessionPreview(tx: DbTransaction, sessionId: string, historyItem: HistoryItem) {
+  if (historyItem.type === "llm-ir" && historyItem.ir.role === "user") {
+    for (const contentBlock of historyItem.ir.content) {
+      if (contentBlock.type === "text" && contentBlock.content) {
+        updateSessionPreview(tx, sessionId, excerpt(contentBlock.content), "latest-user-message");
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
-function setSessionActivePath(
+function maybeRestoreSessionPreview(
   tx: DbTransaction,
-  treeId: number,
   sessionId: string,
   history: readonly HistoryNode[],
 ) {
-  let preview: string | null = null;
-  for (let i = history.length - 1; i >= 0 && preview == null; i--) {
-    preview = userMessagePreview(history[i]);
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (maybeUpdateSessionPreview(tx, sessionId, history[i])) return;
   }
-  if (preview != null) updateSessionPreview(tx, sessionId, preview, "latest-user-message");
-  else tx.delete(previews).where(eq(previews.sessionId, sessionId)).run();
-  tx.update(trees)
-    .set({ updatedAt: Date.now(), activePathNodeId: history.at(-1)?.nodeId ?? null })
-    .where(eq(trees.id, treeId))
-    .run();
-}
-
-function insertHistoryNode(
-  tx: DbTransaction,
-  treeId: number,
-  launchId: number,
-  parentId: number | null,
-  item: HistoryItem,
-  modelJson: string,
-): HistoryNode {
-  const historyItemId = insertHistoryItem(tx, item, modelJson);
-  const { id } = tx
-    .insert(treeNodes)
-    .values({ treeId, historyItemId, parentId, isLeaf: true, launchId })
-    .returning({ id: treeNodes.id })
-    .get();
-  return { ...item, nodeId: id, modelJson };
+  tx.delete(previews).where(eq(previews.sessionId, sessionId)).run();
 }
 
 export function rewindActiveHistoryPath({
   session,
   history,
-  startIndex,
+  firstDiscardedIndex,
 }: {
   session: Session;
   history: readonly HistoryNode[];
-  startIndex: number;
+  firstDiscardedIndex: number;
 }): readonly HistoryNode[] {
-  if (startIndex === history.length) return history;
-  if (startIndex === 0) {
+  if (firstDiscardedIndex === history.length) return history;
+  if (firstDiscardedIndex === 0) {
+    // make a new session when the first index of history is discarded
     Object.assign(session, createSession(session.metadata.cwd, session.metadata.cliArgs));
     return [];
   }
-
-  const updated = history.slice(0, startIndex);
+  const endpoint = history[firstDiscardedIndex - 1];
+  if (endpoint == null) throw new Error("Rewind target is missing from history.");
+  const { sessionId } = session.metadata;
+  const { treeId } = session;
+  if (sessionId == null || treeId == null) throw new Error("Rewind target has no saved session.");
+  const retained = history.slice(0, firstDiscardedIndex);
   db().transaction(tx => {
-    const { treeId, sessionId } = persistedSessionTree(tx, session);
-    setSessionActivePath(tx, treeId, sessionId, updated);
+    const updated = tx
+      .update(sessions)
+      .set({ endpointNodeId: endpoint.nodeId })
+      .where(and(eq(sessions.name, sessionId), eq(sessions.treeId, treeId)))
+      .returning({ id: sessions.id })
+      .get();
+    if (updated == null) throw new SessionNotFoundError(sessionId);
+    maybeRestoreSessionPreview(tx, sessionId, retained);
+    tx.update(trees).set({ updatedAt: Date.now() }).where(eq(trees.id, treeId)).run();
   });
-  return updated;
+  return retained;
 }
 
 export function updateActiveHistoryPath({
   session,
   history,
-  startIndex,
+  firstDiscardedIndex,
   itemsToInsert,
   modelJson,
 }: {
   session: Session;
   history: readonly HistoryNode[];
-  startIndex: number;
+  firstDiscardedIndex: number;
   itemsToInsert: NonEmptyHistoryItems;
   modelJson: string;
 }): HistoryNode[] {
-  if (startIndex === 0 && history.length > 0) {
-    const replacementSession = createSession(session.metadata.cwd, session.metadata.cliArgs);
-    const updated = updateActiveHistoryPath({
-      session: replacementSession,
-      history: [],
-      startIndex: 0,
-      itemsToInsert,
-      modelJson,
-    });
-    Object.assign(session, replacementSession);
-    return updated;
+  if (
+    !Number.isInteger(firstDiscardedIndex) ||
+    firstDiscardedIndex < 0 ||
+    firstDiscardedIndex > history.length
+  ) {
+    throw new Error("Edit target is missing from history.");
   }
+  const prefix = history.slice(0, firstDiscardedIndex);
+  const target =
+    firstDiscardedIndex === 0 && history.length > 0
+      ? createSession(session.metadata.cwd, session.metadata.cliArgs)
+      : session;
+  const inserted = insertHistoryItems(target, prefix, itemsToInsert, modelJson);
+  if (target !== session) Object.assign(session, target);
+  return [...prefix, ...inserted];
+}
 
+export function insertHistoryItems(
+  session: Session,
+  history: readonly HistoryNode[],
+  itemsToInsert: NonEmptyHistoryItems,
+  modelJson: string,
+): HistoryNode[] {
   // sessionId is null until the first durable history item is persisted; generate it lazily.
   const sessionId = session.metadata.sessionId ?? crypto.randomUUID();
   if (session.metadata.sessionId == null) {
@@ -406,76 +419,88 @@ export function updateActiveHistoryPath({
 
   const result = db().transaction(tx => {
     // we don't create a session tree or uuid until at least one history item is available
-    const treeId =
-      session.treeId == null
-        ? createTree(tx, session.metadata)
-        : persistedSessionTree(tx, session).treeId;
+    const { treeId, endpointNodeId } = sessionForHistoryInsert(tx, session, sessionId);
+    const parentNodeId = history.at(-1)?.nodeId ?? null;
+    if (parentNodeId !== endpointNodeId) {
+      maybeRestoreSessionPreview(tx, sessionId, history);
+    }
     const launchId = session.launchId ?? createLaunch(tx, session.metadata.cliArgs);
 
-    const updated = history.slice(0, startIndex);
+    const insertedNodes: HistoryNode[] = [];
+    let currParentId = parentNodeId;
     for (const historyItem of itemsToInsert) {
-      const parentId = updated.at(-1)?.nodeId ?? null;
-      updated.push(insertHistoryNode(tx, treeId, launchId, parentId, historyItem, modelJson));
+      const insertedHistoryItemId = insertHistoryItem(tx, historyItem, modelJson);
+      maybeUpdateSessionPreview(tx, sessionId, historyItem);
+      const insertedTreeNode = tx
+        .insert(treeNodes)
+        .values({
+          treeId,
+          historyItemId: insertedHistoryItemId,
+          parentId: currParentId,
+          isLeaf: true,
+          launchId,
+        })
+        .returning({ id: treeNodes.id })
+        .get();
+      insertedNodes.push({
+        ...historyItem,
+        nodeId: insertedTreeNode.id,
+        modelJson: modelJson === NO_MODEL_RECORDED ? null : modelJson,
+      });
+      currParentId = insertedTreeNode.id;
     }
 
-    setSessionActivePath(tx, treeId, sessionId, updated);
-    return { treeId, launchId, updated };
+    tx.update(sessions)
+      .set({ endpointNodeId: currParentId })
+      .where(eq(sessions.name, sessionId))
+      .run();
+    tx.update(trees).set({ updatedAt: Date.now() }).where(eq(trees.id, treeId)).run();
+    return { treeId, launchId, insertedNodes };
   });
 
   session.treeId = result.treeId;
   session.launchId = result.launchId;
-  return result.updated;
+  return result.insertedNodes;
 }
 
 // Rewrites a persisted LLM IR in place: a growing IR object (a subagent trajectory picking
 // up child appends) stays one node, re-serialized whole on each append rather than
 // inserting flat rows that would revive as root conversation.
-export function overwriteLlmIrNode(
-  node: Extract<HistoryNode, { type: "llm-ir" }>,
-  history: readonly HistoryNode[],
-): Result<null, string> {
-  const { nodeId, ir } = node;
-  return db().transaction(tx => {
-    const row = tx
-      .select({ llmIrId: historyItems.llmIrId, treeId: trees.id, sessionId: trees.name })
-      .from(treeNodes)
-      .innerJoin(historyItems, eq(historyItems.id, treeNodes.historyItemId))
-      .innerJoin(trees, eq(trees.id, treeNodes.treeId))
-      .where(eq(treeNodes.id, nodeId))
-      .get();
-    if (row?.llmIrId == null) return err(`History node ${nodeId} has no LLM IR payload.`);
-    tx.update(llmIrs)
-      .set({ json: serializeLlmIr(ir) })
-      .where(eq(llmIrs.id, row.llmIrId))
-      .run();
-    setSessionActivePath(tx, row.treeId, row.sessionId, history);
-    return ok(null);
-  });
-}
-
-function persistedSessionTree(tx: DbTransaction, session: Session) {
-  const { sessionId } = session.metadata;
-  if (sessionId == null) throw new SessionNotFoundError(sessionId);
-  const tree = tx.select({ id: trees.id }).from(trees).where(eq(trees.name, sessionId)).get();
-  if (tree == null || tree.id !== session.treeId) throw new SessionNotFoundError(sessionId);
-  return { treeId: tree.id, sessionId };
-}
-
-function createTree(tx: DbTransaction, metadata: SessionMetadata): number {
-  const sessionId = metadata.sessionId;
-  if (sessionId == null) throw new Error("Cannot create a tree without a session id.");
-  tx.insert(trees).values({ name: sessionId, cwd: metadata.cwd }).onConflictDoNothing().run();
-
-  const tree = tx
-    .select({ id: trees.id, cwd: trees.cwd })
-    .from(trees)
-    .where(eq(trees.name, sessionId))
+export function overwriteLlmIrNode(nodeId: number, ir: OctoIR): Result<null, string> {
+  const payload = db()
+    .select({ id: historyItems.llmIrId })
+    .from(treeNodes)
+    .innerJoin(historyItems, eq(historyItems.id, treeNodes.historyItemId))
+    .where(eq(treeNodes.id, nodeId));
+  const updated = db()
+    .update(llmIrs)
+    .set({ json: serializeLlmIr(ir) })
+    .where(eq(llmIrs.id, payload))
+    .returning({ id: llmIrs.id })
     .get();
-  if (tree == null) throw new Error("Failed to create history tree.");
-  if (tree.cwd !== metadata.cwd) {
-    throw new Error(`Session ${sessionId} belongs to a different working directory.`);
+  if (updated == null) return err(`History node ${nodeId} has no LLM IR payload.`);
+  return ok(null);
+}
+
+function sessionForHistoryInsert(tx: DbTransaction, session: Session, sessionId: string) {
+  const treeId = session.treeId;
+  if (treeId == null) {
+    const tree = tx
+      .insert(trees)
+      .values({ cwd: session.metadata.cwd })
+      .returning({ id: trees.id })
+      .get();
+    tx.insert(sessions).values({ name: sessionId, treeId: tree.id }).run();
+    return { treeId: tree.id, endpointNodeId: null };
   }
-  return tree.id;
+
+  const saved = tx
+    .select({ treeId: sessions.treeId, endpointNodeId: sessions.endpointNodeId })
+    .from(sessions)
+    .where(eq(sessions.name, sessionId))
+    .get();
+  if (saved?.treeId !== treeId) throw new SessionNotFoundError(sessionId);
+  return saved;
 }
 
 function createLaunch(tx: DbTransaction, cliArgs: ParsedCliArgs): number {
