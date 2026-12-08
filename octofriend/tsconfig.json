@@ -1,5 +1,5 @@
 {
-  "include": ["source", "demos", "*.ts", "training", "scripts"],
+  "include": ["source", "demos", "*.ts", "training", "scripts", "../scripts"],
   "exclude": ["training/repos", "training/fix-json/json-repos", "**/node_modules", "**/dist"],
   "compilerOptions": {
     "types": ["bun-types"],

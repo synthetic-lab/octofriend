@@ -27,7 +27,7 @@ jobs:
           bun-version-file: package.json
 
       - id: check
-        run: bun octofriend/scripts/ci/check-release.ts
+        run: bun scripts/ci/check-release.ts octofriend
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
@@ -68,7 +68,7 @@ jobs:
 
       - run: bun octofriend/scripts/ci/package.ts
 
-      - run: bun octofriend/scripts/ci/publish.ts
+      - run: bun scripts/ci/publish.ts octofriend
 
       - name: Tag the release
         run: |

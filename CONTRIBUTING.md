@@ -24,7 +24,7 @@ Thank you for your interest in contributing to Octofriend! We welcome contributi
 
 ## Development Setup
 
-This repository has two npm/Bun workspaces: `octofriend/` is the CLI and `libocto/` is the agent SDK. The CLI's release scripts and training tools live in `octofriend/scripts/` and `octofriend/training/`. Install dependencies at the repository root. The CLI imports `libocto` from the local workspace; there is no SDK build or publish step.
+This repository has two npm/Bun workspaces: `octofriend/` is the CLI and `libocto/` is the agent SDK. The CLI's release scripts and training tools live in `octofriend/scripts/` and `octofriend/training/`. Install dependencies at the repository root. The CLI imports `libocto` from the local workspace; SDK release scripts live in `libocto/scripts/`, with shared release helpers in `scripts/ci/`.
 
 **Getting started:**
 
@@ -74,7 +74,7 @@ canary-octo
 
 1. **Keep PRs focused.** One fix or feature per PR. Large, sprawling PRs are hard to review and more likely to be closed.
 2. **Write a clear description.** Explain what the change does and why. Link to any related issues using `fixes #123` or `closes #123`.
-3. **Make sure it typechecks.** Run `bun x tsc --noEmit` before submitting.
+3. **Make sure it typechecks.** Run `bun run typecheck` before submitting.
 4. **Run tests.** Run `bun run test:run` and make sure nothing is broken.
 5. **Format your code.** Run `bun run format` before pushing.
 6. **Screenshots.** If your PR changes something visible (UI layout, terminal output, formatting, error messages, or any user-facing behavior), please include screenshots or terminal recordings in the PR description.
@@ -149,6 +149,8 @@ If you submit a PR that looks vibecoded, we may close it. This isn't about gatek
 Generally speaking only maintainers should be releasing new versions. However,
 if you are a maintainer, here's how the release process is expected to work:
 
+### Octofriend
+
 1. Create a new branch
 2. Update the `octofriend/package.json` version
 3. `npm install` and `bun install` at the repository root
@@ -161,6 +163,18 @@ if you are a maintainer, here's how the release process is expected to work:
 9. It will auto-release! FYI the release environment is configured so that
    @synthetic-lab/engineering has to allow the action to run, to prevent
    accidental releases from other folks slipping through ---
+
+### libocto
+
+1. Create a new branch.
+2. Update the `libocto/package.json` version.
+3. Run `npm install` and `bun install` at the repository root to update both lockfiles.
+4. Commit, push, open a PR, and get it reviewed.
+5. Merge to `main`. The `Release libocto` workflow builds and stages the SDK, publishes the
+   new version with OIDC, and pushes a `libocto@<version>` tag. A push that did not change the
+   SDK version does not publish anything.
+
+The same protected `release` environment approval applies to SDK releases.
 
 ---
 
