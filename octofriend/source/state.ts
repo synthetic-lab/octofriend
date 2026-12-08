@@ -28,7 +28,7 @@ import {
   hasHistoryItems,
   HistoryNode,
   overwriteLlmIrNode,
-  latestModelJson,
+  endpointModelJson,
   HistoryItem,
   type NonEmptyHistoryItems,
   rewindActiveHistoryPath,
@@ -203,7 +203,7 @@ function appendAndPersistHistory(
   return updateActiveHistoryPath({
     session,
     history: prevHistory,
-    startIndex: prevHistory.length,
+    firstDiscardedIndex: prevHistory.length,
     itemsToInsert,
     modelJson: serializeModelJson(model),
   });
@@ -461,14 +461,15 @@ export const useAppStore = create<UiState>((set, get) => {
               if (node == null) {
                 insertIrs([trajectory]);
               } else {
-                const updated: HistoryNode = { ...node, type: "llm-ir", ir: trajectory };
-                const history = get().history.map(item =>
-                  item.nodeId === node.nodeId ? updated : item,
-                );
-                const overwritten = overwriteLlmIrNode(updated, history);
+                const overwritten = overwriteLlmIrNode(node.nodeId, trajectory);
                 if (!overwritten.success) throw new Error(overwritten.error);
+                const updated: HistoryNode = { ...node, type: "llm-ir", ir: trajectory };
                 irNodeMap.set(trajectory, updated);
-                set({ history });
+                set(state => ({
+                  history: state.history.map(item =>
+                    item.nodeId === node.nodeId ? updated : item,
+                  ),
+                }));
               }
             }
           } catch (e) {
@@ -492,12 +493,14 @@ export const useAppStore = create<UiState>((set, get) => {
               const first = irNodeMap.get(removed[0]);
               if (first == null) throw new Error("rewind target is missing from history");
               const currentHistory = get().history;
-              const startIndex = currentHistory.findIndex(node => node.nodeId === first.nodeId);
+              const firstDiscardedIndex = currentHistory.findIndex(
+                node => node.nodeId === first.nodeId,
+              );
               // Moving the active path retains the old branch without resurrecting it on reload.
               const history = rewindActiveHistoryPath({
                 session,
                 history: currentHistory,
-                startIndex,
+                firstDiscardedIndex,
               });
               set(state => ({ history, ...rewindDraft(state) }));
             } catch (e) {
@@ -666,7 +669,7 @@ export const useAppStore = create<UiState>((set, get) => {
   };
 
   const hydrate: SessionControls["hydrate"] = args => {
-    return swapInto({ ...args, modelOverride: latestModelJson(args.history) });
+    return swapInto({ ...args, modelOverride: endpointModelJson(args.history) });
   };
 
   const newSession = async (

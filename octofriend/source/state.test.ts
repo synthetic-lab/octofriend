@@ -25,6 +25,7 @@ import type { OctoPermissionControl } from "./octo-permissions.ts";
 import {
   historyItems,
   llmIrs,
+  sessions,
   treeNodes,
   trees,
 } from "./session-history/schema/session-history-schema.ts";
@@ -168,8 +169,8 @@ function dbNodeCount(sessionId: string): number {
   return db()
     .select({ id: treeNodes.id })
     .from(treeNodes)
-    .innerJoin(trees, eq(trees.id, treeNodes.treeId))
-    .where(eq(trees.name, sessionId))
+    .innerJoin(sessions, eq(sessions.treeId, treeNodes.treeId))
+    .where(eq(sessions.name, sessionId))
     .all().length;
 }
 
@@ -179,8 +180,8 @@ function dbLlmIrCount(sessionId: string, marker: string): number {
     .from(llmIrs)
     .innerJoin(historyItems, eq(historyItems.llmIrId, llmIrs.id))
     .innerJoin(treeNodes, eq(treeNodes.historyItemId, historyItems.id))
-    .innerJoin(trees, eq(trees.id, treeNodes.treeId))
-    .where(eq(trees.name, sessionId))
+    .innerJoin(sessions, eq(sessions.treeId, treeNodes.treeId))
+    .where(eq(sessions.name, sessionId))
     .all()
     .filter(row => row.json.includes(marker)).length;
 }
@@ -397,7 +398,7 @@ async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) 
   const nodes = updateActiveHistoryPath({
     session,
     history: [],
-    startIndex: 0,
+    firstDiscardedIndex: 0,
     itemsToInsert: items,
     modelJson: testModelJson,
   });
@@ -1110,8 +1111,11 @@ describe("error-mode mirrors", () => {
     await waitForNextTurn(() => respond("hi"));
     const sessionId = session.metadata.sessionId!;
 
-    const treeId = db().select({ id: trees.id }).from(trees).where(eq(trees.name, sessionId)).get()!
-      .id;
+    const { treeId } = db()
+      .select({ treeId: sessions.treeId })
+      .from(sessions)
+      .where(eq(sessions.name, sessionId))
+      .get()!;
     db().delete(treeNodes).where(eq(treeNodes.treeId, treeId)).run();
     db().delete(trees).where(eq(trees.id, treeId)).run();
 

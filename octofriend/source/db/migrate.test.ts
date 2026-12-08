@@ -78,8 +78,13 @@ test("migration 0006 repairs existing installations automatically", () => {
     expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.query("SELECT * FROM request_failed_items").all()).toEqual([{ id: 1 }]);
     expect(sqlite.query("SELECT * FROM tree_nodes ORDER BY id").all()).toHaveLength(4);
-    expect(sqlite.query("SELECT active_path_node_id FROM trees WHERE id = 1").get()).toEqual({
-      active_path_node_id: 4,
+    expect(
+      sqlite
+        .query("SELECT tree_id, endpoint_node_id FROM sessions WHERE name = 'saved-session'")
+        .get(),
+    ).toEqual({
+      tree_id: 1,
+      endpoint_node_id: 4,
     });
     expect(sqlite.query("SELECT model_json FROM history_items ORDER BY id").all()).toEqual([
       { model_json: NO_MODEL_RECORDED },
