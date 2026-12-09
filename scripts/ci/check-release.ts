@@ -1,10 +1,10 @@
 // eslint-disable-next-line no-restricted-imports -- CI script, not part of the Octo process
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import packageJson from "../../package.json" with { type: "json" };
+import path from "node:path";
 
 // Decides whether a push to main has something to release, by asking whether
-// the push changed package.json's version.
+// the push changed the selected workspace's package.json version.
 //
 // Deliberately nothing but git history: a release has to be visible in the PR
 // a reviewer approved. Checking the npm registry instead would mean that
@@ -12,14 +12,23 @@ import packageJson from "../../package.json" with { type: "json" };
 // version, because some earlier release failed partway through. Retrying a
 // failed release is what re-running the job is for.
 //
-// CI-only: runs from .github/workflows/release.yml.
+// CI-only: runs from .github/workflows/release*.yml.
 
+const workspace = process.argv[2];
 const before = process.env["BEFORE"];
 const after = process.env["AFTER"];
-if (before == null || after == null) {
-  throw new Error("usage: BEFORE=<sha> AFTER=<sha> bun octofriend/scripts/ci/check-release.ts");
+if (workspace == null || before == null || after == null) {
+  throw new Error("usage: BEFORE=<sha> AFTER=<sha> bun scripts/ci/check-release.ts <workspace>");
 }
 
+const root = path.join(import.meta.dir, "../..");
+const workspaceDir = path.join(root, workspace);
+if (!fs.existsSync(workspaceDir) || !fs.statSync(workspaceDir).isDirectory()) {
+  throw new Error(`workspace directory does not exist: ${workspace}`);
+}
+
+const manifestPath = path.join(workspace, "package.json");
+const packageJson = JSON.parse(fs.readFileSync(path.join(root, manifestPath), "utf8"));
 const release = versionChanged(before, after);
 
 if (release) {
@@ -48,16 +57,18 @@ if (outputFile == null) {
 }
 
 function versionChanged(before: string, after: string): boolean {
-  return versionAt(before, true) !== versionAt(after, false);
+  return versionAt(before) !== versionAt(after);
 }
 
-function versionAt(sha: string, allowPreWorkspaceManifest: boolean): string {
-  // A push containing the workspace move still has the old CLI manifest at BEFORE.
-  const paths = allowPreWorkspaceManifest
-    ? ["octofriend/package.json", "package.json"]
-    : ["octofriend/package.json"];
-  for (const path of paths) {
-    const result = spawnSync("git", ["show", `${sha}:${path}`], { encoding: "utf8" });
+function versionAt(sha: string): string {
+  // Octofriend's pre-workspace releases kept their manifest at the repository
+  // root. Trying both locations is harmless for other workspace names because
+  // the package name must match as well.
+  for (const candidate of [manifestPath, "package.json"]) {
+    const result = spawnSync("git", ["show", `${sha}:${candidate}`], {
+      cwd: root,
+      encoding: "utf8",
+    });
     if (result.status !== 0) continue;
     const { name, version } = JSON.parse(result.stdout);
     if (name === packageJson.name && typeof version === "string") return version;

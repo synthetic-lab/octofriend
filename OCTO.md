@@ -1,7 +1,7 @@
 This project contains your (Octo's) source code: the code to run you, Octo.
 
 There is no build step: Octo runs its TypeScript source directly under Bun.
-Check your work before saying something is done: run `bun x tsc --noEmit` to
+Check your work before saying something is done: run `bun run typecheck` to
 typecheck, and `bun run test:run` to run the tests.
 
 Prefer `type Blah = { ... }` to `interface Blah { ... }` unless you _need_ an

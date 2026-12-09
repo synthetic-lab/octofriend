@@ -67,6 +67,20 @@ import {
   type TrajectoryAssistantRequestParams,
 } from "./trajectory-assistant-request.ts";
 
+function promiseWithResolvers<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 export type InputControl = {
   enqueueSteering(content: UserMessage["content"]): Promise<void>;
   requestCompaction(): boolean;
@@ -539,7 +553,7 @@ export class Trajectory<A extends Agent<any, any, any, any>, Provider> {
   private rectification: ReturnType<typeof rectifiable> | null = null;
   private readonly steering = new Input<UserMessage["content"]>();
   private manualCompactionPending = false;
-  private compactionRequested = Promise.withResolvers<void>();
+  private compactionRequested = promiseWithResolvers<void>();
   private readonly permissionGate: PermissionGate<A> | undefined;
   private awaitingUnpause = true;
   private _finish: Promise<void> = Promise.resolve();
@@ -661,7 +675,7 @@ export class Trajectory<A extends Agent<any, any, any, any>, Provider> {
           return false;
         this.manualCompactionPending = true;
         this.compactionRequested.resolve();
-        this.compactionRequested = Promise.withResolvers<void>();
+        this.compactionRequested = promiseWithResolvers<void>();
         return true;
       },
     };
@@ -1029,7 +1043,7 @@ export class Trajectory<A extends Agent<any, any, any, any>, Provider> {
         this.compactionRequested.promise,
         this.params.abortSignal,
       );
-      this.compactionRequested = Promise.withResolvers<void>();
+      this.compactionRequested = promiseWithResolvers<void>();
       this.awaitingUnpause = false;
       if (!waited.success) return { action: "quit" };
       if (waited.data !== "compaction-requested" && waited.data.length > 0) {

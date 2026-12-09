@@ -17,7 +17,7 @@
     },
     "libocto": {
       "name": "libocto",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@anthropic-ai/sdk": "^0.115.0",
         "@modelcontextprotocol/sdk": "^1.32.0",
@@ -57,7 +57,7 @@
         "ignore": "^7.0.5",
         "json-schema": "^0.4.0",
         "json5": "^2.2.3",
-        "libocto": "0.0.0",
+        "libocto": "file:../libocto",
         "marked": "^16.2.0",
         "openai": "^5.9.0",
         "paintcannon": "0.0.50",
@@ -843,6 +843,8 @@
     "log-update/slice-ansi": ["slice-ansi@7.1.2", "", { "dependencies": { "ansi-styles": "^6.2.1", "is-fullwidth-code-point": "^5.0.0" } }, "sha512-iOBWFgUX7caIZiuutICxVgX1SdxwAVFFKwt1EvMYYec/NWO5meOJ6K5uQxhrYBdQJne4KxiqZc+KptFOWFSI9w=="],
 
     "npm-run-path/path-key": ["path-key@4.0.0", "", {}, "sha512-haREypq7xkM7ErfgIyA0z+Bj4AGKlMSdlQE2jvJo6huWD1EdkKYV+G/T4nq0YEF2vgTT8kqMFKo1uHn950r4SQ=="],
+
+    "octofriend/libocto": ["libocto@file:libocto", { "dependencies": { "@anthropic-ai/sdk": "^0.115.0", "@modelcontextprotocol/sdk": "^1.32.0", "antipattern": "^0.0.7", "html-to-text": "^9.0.5", "openai": "^5.9.0", "shell-quote": "^1.12.0", "structural": "^0.0.36", "vscode-languageserver-types": "^3.17.5", "yaml": "^2.0.0" }, "devDependencies": { "@types/html-to-text": "^9.0.4", "@types/shell-quote": "^1.7.5" } }],
 
     "paintcannon-react/scheduler": ["scheduler@0.25.0", "", {}, "sha512-xFVuu11jh+xcO7JOAGJNOXld8/TcEHK/4CituBUeUb5hqxJLj9YuemAEuvm9gQ/+pgXYfbQuqAkiYu+u7YEsNA=="],
 
