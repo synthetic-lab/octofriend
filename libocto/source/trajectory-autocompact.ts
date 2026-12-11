@@ -6,6 +6,7 @@ import type {
   CompilerIR,
   ProtocolResultWithoutToolCalls,
 } from "./protocols/protocol-interface.ts";
+import { protocolUsageHasTokens } from "./protocols/protocol-interface.ts";
 import { Result, ok, err } from "./result.ts";
 
 export const AUTOCOMPACT_THRESHOLD = 0.8;
@@ -118,10 +119,12 @@ export async function approximateIRTokens<T extends ToolMap<any, any>>(
 ): Promise<number> {
   let mostRecentAssistantIndex = -1;
   for (let i = ir.length - 1; i >= 0; i--) {
-    if (ir[i].role === "assistant") {
-      mostRecentAssistantIndex = i;
-      break;
+    const candidate = ir[i];
+    if (candidate.role !== "assistant" || !protocolUsageHasTokens(candidate.usage)) {
+      continue;
     }
+    mostRecentAssistantIndex = i;
+    break;
   }
 
   const checkpointTokenCount =

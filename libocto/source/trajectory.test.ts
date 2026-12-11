@@ -3128,6 +3128,24 @@ describe("trajectory", () => {
     expect(protocolCalls[4].irs[0]).toEqual(protocolCalls[3].irs[0]);
   });
 
+  it("uses older assistant usage after an interrupted response without usage", async () => {
+    const previous = assistantMessage({ content: "done" });
+    previous.usage = protocolUsage(100, 20);
+    const { build } = makeTrajectory({ messages: [previous] });
+    const queue: ProtocolQueueItem[] = [];
+    const { traj } = await build(queue);
+
+    queue.push(async onTokens => {
+      await onTokens("partial answer", "content");
+      await interruptNow(traj);
+      return okResult(assistantMessage({ content: "full answer" }));
+    });
+
+    await inputControl(traj).enqueueSteering(text("hi"));
+    expect(await traj.step()).toBe(true);
+    expect(await traj.primaryAgentApproximateContext()).toBe(125);
+  });
+
   it("approximates the active child context separately from the primary agent's context", async () => {
     const rootRequest = assistantMessage({ toolCalls: [searchCall("delegate", "c1")] });
     rootRequest.usage = protocolUsage(10, 5);
