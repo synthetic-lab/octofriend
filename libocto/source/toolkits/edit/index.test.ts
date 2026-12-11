@@ -20,7 +20,7 @@ function createTransport(files: Record<string, string>): Transport {
 }
 
 async function createEditTool(transport: Transport) {
-  const tool = await edit.toolkit({
+  const tool = await edit.editTool({
     signal: new AbortController().signal,
     transport,
     model,

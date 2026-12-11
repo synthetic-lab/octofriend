@@ -1,10 +1,11 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { USER_ABORTED_ERROR_MESSAGE } from "../common.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
 import { AbortError } from "../../transport.ts";
 import { ok, err } from "../../result.ts";
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const shellTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "shell",
     description: `
@@ -41,3 +42,7 @@ Often interactive commands provide flags to run them non-interactively. Prefer t
       });
     },
   }));
+
+export const toolkit = {
+  tools: { shell: shellTool },
+} satisfies AgentToolkit;

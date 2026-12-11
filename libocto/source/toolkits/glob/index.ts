@@ -1,10 +1,11 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { USER_ABORTED_ERROR_MESSAGE } from "../common.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
 import { AbortError, findFiles } from "../../transport.ts";
 import { ok, err } from "../../result.ts";
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const globTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "glob",
     description: `
@@ -79,3 +80,7 @@ terms scoped and specific.
       });
     },
   }));
+
+export const toolkit = {
+  tools: { glob: globTool },
+} satisfies AgentToolkit;

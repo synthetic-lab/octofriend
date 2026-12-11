@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { fileTracker } from "../file-tracker.ts";
 import { attemptUntrackedRead, FILE_OUTDATED_ERROR_MESSAGE, parseOriginalFile } from "../common.ts";
@@ -38,7 +39,7 @@ read the relevant lines before editing.
   ParsedSchema,
 });
 
-export const toolkit = edit.withCustomIR({ fileMutateIR }).define(async () => ({
+export const editTool = edit.withCustomIR({ fileMutateIR }).define(async () => ({
   async validate(signal, transport, toolCall) {
     return validate(signal, transport, toolCall.parsed.arguments);
   },
@@ -66,6 +67,10 @@ export const toolkit = edit.withCustomIR({ fileMutateIR }).define(async () => ({
     return customIR.fileMutateIR({ content: "" });
   },
 }));
+
+export const toolkit = {
+  tools: { edit: editTool },
+} satisfies AgentToolkit;
 
 async function validate(
   signal: AbortSignal,

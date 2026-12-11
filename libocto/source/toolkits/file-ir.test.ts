@@ -13,7 +13,7 @@ import * as rewrite from "./rewrite/index.ts";
 
 const agent = agentBuilder.definePermissionless({
   systemPrompt: prompt.declare(async () => "Test prompt"),
-  tools: { read: read.toolkit, rewrite: rewrite.toolkit },
+  tools: { read: read.readTool, rewrite: rewrite.rewriteTool },
   agents: {},
 });
 

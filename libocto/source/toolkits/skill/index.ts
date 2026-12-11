@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { unionAll } from "../../types.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
@@ -10,7 +11,7 @@ export type SkillToolData = {
   skillPaths?: readonly string[];
 };
 
-export const toolkit = TOOL_BUILDER.withData<SkillToolData>().dynamicDefineTool(async function ({
+export const skillTool = TOOL_BUILDER.withData<SkillToolData>().dynamicDefineTool(async function ({
   signal,
   transport,
   data,
@@ -64,3 +65,7 @@ ${skill.instructions}
       },
     }));
 });
+
+export const toolkit = {
+  tools: { skill: skillTool },
+} satisfies AgentToolkit;

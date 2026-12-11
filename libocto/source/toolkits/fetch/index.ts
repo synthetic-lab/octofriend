@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { USER_ABORTED_ERROR_MESSAGE } from "../common.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
@@ -9,7 +10,7 @@ const converter = compile({
   wordwrap: 130,
 });
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const fetchTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "fetch",
     description: "Fetches web resources via HTTP/HTTPS. Prefer this to bash-isms like curl/wget",
@@ -58,3 +59,7 @@ output is confusing: otherwise you may download a massive amount of data`,
       }
     },
   }));
+
+export const toolkit = {
+  tools: { fetch: fetchTool },
+} satisfies AgentToolkit;

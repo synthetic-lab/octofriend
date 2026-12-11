@@ -22,7 +22,7 @@ function createTransport(files: Record<string, string>): Transport {
 }
 
 async function createReadTool(transport: Transport) {
-  const tool = await read.toolkit({
+  const tool = await read.readTool({
     signal: new AbortController().signal,
     transport,
     model,

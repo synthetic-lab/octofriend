@@ -3,6 +3,8 @@
  * straight through it:
  *
  *   agent.use(toolkits.explore.toolkit)
+ *   agent.use(toolkits.read.toolkit)
+ *   toolkits.read.readTool
  *   toolkits.edit.ArgumentsSchema
  *   toolkits.skill.discoverSkills(...)
  *

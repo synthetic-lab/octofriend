@@ -4,6 +4,7 @@ import { agent } from "./llm-ir.ts";
 import { ok } from "./result.ts";
 import { prompt } from "./system-prompt.ts";
 import { ToolBuilder } from "./toolkits/tool-def.ts";
+import * as read from "./toolkits/read/index.ts";
 
 const testPrompt = prompt.declare(async () => "Test prompt");
 const builder = new ToolBuilder<unknown>();
@@ -29,6 +30,15 @@ const base = agent.use({ tools: toolkitTools, agents: { firstChild } });
 const extended = base.use({ tools: { second: secondTool }, agents: { secondChild } });
 
 describe("agent composition", () => {
+  it("composes built-in toolkits while retaining their individual tool exports", () => {
+    const result = agent
+      .use(read.toolkit)
+      .definePermissionless({ systemPrompt: testPrompt, tools: {}, agents: {} });
+
+    expect(result.tools.read).toBe(read.readTool);
+    expect(read.toolkit.tools?.read).toBe(read.readTool);
+  });
+
   it("accumulates toolkits immutably and returns plain agents with unchanged children", () => {
     const baseResult = base.definePermissionless({
       systemPrompt: testPrompt,

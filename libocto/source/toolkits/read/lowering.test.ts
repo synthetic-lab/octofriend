@@ -10,7 +10,7 @@ import * as read from "./index.ts";
 
 const _agent = agent.definePermissionless({
   systemPrompt: prompt.declare(async () => "Test prompt"),
-  tools: { read: read.toolkit },
+  tools: { read: read.readTool },
   agents: {},
 });
 

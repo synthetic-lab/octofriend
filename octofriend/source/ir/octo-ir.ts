@@ -4,32 +4,31 @@ import { systemPrompt } from "../prompts/system-prompt.ts";
 export const octoAgent = agent
   .use(toolkits.explore.toolkit)
   .use(toolkits.webResearch.toolkit)
+  .use(toolkits.read.toolkit)
+  .use(toolkits.partialRead.toolkit)
+  .use(toolkits.list.toolkit)
+  .use(toolkits.shell.toolkit)
+  .use(toolkits.edit.toolkit)
+  .use(toolkits.fetch.toolkit)
+  .use(toolkits.create.toolkit)
+  .use(toolkits.mcp.toolkit)
+  .use(toolkits.rewrite.toolkit)
+  .use(toolkits.skill.toolkit)
+  .use(toolkits.backgroundProcess.toolkit)
+  .use(toolkits.manageBackgroundProcess.toolkit)
+  .use(toolkits.glob.toolkit)
+  .use(toolkits.grep.toolkit)
+  .use(toolkits.lspDefinition.toolkit)
+  .use(toolkits.lspReferences.toolkit)
+  .use(toolkits.lspHover.toolkit)
+  .use(toolkits.lspDiagnostics.toolkit)
+  .use(toolkits.lspDocumentSymbol.toolkit)
+  .use(toolkits.lspImplementation.toolkit)
+  .use(toolkits.lspIncomingCalls.toolkit)
+  .use(toolkits.lspOutgoingCalls.toolkit)
   .definePermissioned({
     systemPrompt,
-    tools: {
-      read: toolkits.read.toolkit,
-      "partial-read": toolkits.partialRead.toolkit,
-      list: toolkits.list.toolkit,
-      shell: toolkits.shell.toolkit,
-      edit: toolkits.edit.toolkit,
-      fetch: toolkits.fetch.toolkit,
-      create: toolkits.create.toolkit,
-      mcp: toolkits.mcp.toolkit,
-      rewrite: toolkits.rewrite.toolkit,
-      skill: toolkits.skill.toolkit,
-      "background-process": toolkits.backgroundProcess.toolkit,
-      "manage-background-process": toolkits.manageBackgroundProcess.toolkit,
-      glob: toolkits.glob.toolkit,
-      grep: toolkits.grep.toolkit,
-      "lsp-definition": toolkits.lspDefinition.toolkit,
-      "lsp-references": toolkits.lspReferences.toolkit,
-      "lsp-hover": toolkits.lspHover.toolkit,
-      "lsp-diagnostics": toolkits.lspDiagnostics.toolkit,
-      "lsp-document-symbol": toolkits.lspDocumentSymbol.toolkit,
-      "lsp-implementation": toolkits.lspImplementation.toolkit,
-      "lsp-incoming-calls": toolkits.lspIncomingCalls.toolkit,
-      "lsp-outgoing-calls": toolkits.lspOutgoingCalls.toolkit,
-    },
+    tools: {},
     agents: {},
   });
 
