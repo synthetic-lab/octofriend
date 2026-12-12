@@ -79,7 +79,7 @@ describe("edit tool", () => {
         ? err(`Could not resolve path ${filePath}: ${code}: filesystem operation failed`)
         : err(`${code}: filesystem operation failed`),
     );
-    expect(await transport.readFile(signal, filePath)).toEqual(
+    expect(await transport.readFile(signal, filePath, "utf8")).toEqual(
       ok(stage === "modTime" ? "new contents" : "old contents"),
     );
     if (stage === "modTime") {
@@ -114,7 +114,7 @@ describe("edit tool", () => {
       expect(result).toEqual(
         err("Could not resolve path missing-search.txt: Docker path resolution failed"),
       );
-      expect(await transport.readFile(signal, "missing-search.txt")).toEqual(
+      expect(await transport.readFile(signal, "missing-search.txt", "utf8")).toEqual(
         ok("current contents"),
       );
     },
@@ -148,9 +148,9 @@ describe("edit tool", () => {
     await writing;
     controller.abort();
     await expect(result).resolves.toEqual(err("Could not write file cancel-edit.txt: Aborted"));
-    expect(await transport.readFile(new AbortController().signal, "cancel-edit.txt")).toEqual(
-      ok("old"),
-    );
+    expect(
+      await transport.readFile(new AbortController().signal, "cancel-edit.txt", "utf8"),
+    ).toEqual(ok("old"));
   });
 
   it("edits stale files optimistically when the search string still matches", async () => {
@@ -187,7 +187,7 @@ describe("edit tool", () => {
         path: "optimistic.txt",
       },
     });
-    await expect(transport.readFile(signal, "optimistic.txt")).resolves.toEqual(
+    await expect(transport.readFile(signal, "optimistic.txt", "utf8")).resolves.toEqual(
       ok("zero\none\nTWO\nthree"),
     );
   });
@@ -220,7 +220,7 @@ describe("edit tool", () => {
         path: "dollar.txt",
       },
     });
-    await expect(transport.readFile(signal, "dollar.txt")).resolves.toEqual(
+    await expect(transport.readFile(signal, "dollar.txt", "utf8")).resolves.toEqual(
       ok(replacement + " contents"),
     );
   });
@@ -271,7 +271,7 @@ describe("edit tool", () => {
     expect(staleResult.success).toBe(false);
     if (staleResult.success) return;
     expect(staleResult.error).toBe(FILE_OUTDATED_ERROR_MESSAGE);
-    await expect(staleTransport.readFile(signal, "stale-missing.txt")).resolves.toEqual(
+    await expect(staleTransport.readFile(signal, "stale-missing.txt", "utf8")).resolves.toEqual(
       ok("after edit"),
     );
   });

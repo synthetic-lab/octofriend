@@ -73,13 +73,13 @@ export class MockTransport implements Transport {
   readonly commandShell = "bash";
   readonly spawnCalls: MockProcessCall[] = [];
   readonly execFileCalls: MockProcessCall[] = [];
-  private readonly files: Record<string, string>;
+  private readonly files: Record<string, string | Uint8Array>;
   private readonly modTimes = new Map<string, number>();
   private readonly shellResult: string | ((command: string) => string | Promise<string>);
 
   constructor(options: {
     cwd?: string;
-    files?: Record<string, string>;
+    files?: Record<string, string | Uint8Array>;
     shellResult?: string | ((command: string) => string | Promise<string>);
   }) {
     this.cwd = options.cwd ?? "/repo";
@@ -132,10 +132,25 @@ export class MockTransport implements Transport {
     return ok(null);
   }
 
-  async readFile(_: AbortSignal, file: string): Promise<Result<string, string>> {
+  readFile(_: AbortSignal, file: string, encoding: "utf8"): Promise<Result<string, string>>;
+  readFile(_: AbortSignal, file: string, encoding: "buffer"): Promise<Result<Uint8Array, string>>;
+  async readFile(
+    _: AbortSignal,
+    file: string,
+    encoding: "utf8" | "buffer",
+  ): Promise<Result<string | Uint8Array, string>> {
     const contents = this.files[this.resolve(file)];
     if (contents == null) return err(`No such file: ${file}`);
-    return ok(contents);
+    if (encoding === "buffer") {
+      if (typeof contents === "string") {
+        return ok(new TextEncoder().encode(contents));
+      }
+      return ok(new Uint8Array(contents));
+    }
+    if (typeof contents === "string") {
+      return ok(contents);
+    }
+    return ok(new TextDecoder().decode(contents));
   }
 
   async pathExists(_: AbortSignal, file: string): Promise<Result<boolean, string>> {

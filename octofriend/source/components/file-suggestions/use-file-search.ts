@@ -65,7 +65,7 @@ async function getCachedFileList(
   }
 
   const readFile = async (filePath: string) => {
-    const contents = await transport.readFile(signal, filePath);
+    const contents = await transport.readFile(signal, filePath, "utf8");
     if (!contents.success) throw new Error(contents.error);
     return contents.data;
   };

@@ -12,7 +12,7 @@ export class FileTracker {
   ): Promise<Result<string, string>> {
     const resolved = await transport.resolvePath(signal, filePath);
     if (!resolved.success) return resolved;
-    return transport.readFile(signal, resolved.data);
+    return transport.readFile(signal, resolved.data, "utf8");
   }
 
   async read(
@@ -24,7 +24,7 @@ export class FileTracker {
     if (!resolved.success) return resolved;
     const absolutePath = resolved.data;
 
-    const content = await transport.readFile(signal, absolutePath);
+    const content = await transport.readFile(signal, absolutePath, "utf8");
     if (!content.success) return content;
 
     const modified = await transport.modTime(signal, absolutePath);

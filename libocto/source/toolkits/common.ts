@@ -21,7 +21,7 @@ export async function attemptUntrackedRead(
   signal: AbortSignal,
   path: string,
 ): Promise<Result<string, string>> {
-  return transport.readFile(signal, path);
+  return transport.readFile(signal, path, "utf8");
 }
 
 // Used by some edit tools to add the original file contents to the parsed data for diff tracking

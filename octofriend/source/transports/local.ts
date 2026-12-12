@@ -93,9 +93,18 @@ export class LocalTransport implements Transport {
     }
   }
 
-  async readFile(_: AbortSignal, file: string): Promise<Result<string, string>> {
+  readFile(_: AbortSignal, file: string, encoding: "utf8"): Promise<Result<string, string>>;
+  readFile(_: AbortSignal, file: string, encoding: "buffer"): Promise<Result<Uint8Array, string>>;
+  async readFile(
+    _: AbortSignal,
+    file: string,
+    encoding: "utf8" | "buffer",
+  ): Promise<Result<string | Uint8Array, string>> {
     try {
-      return ok(await fs.readFile(file, "utf8"));
+      if (encoding === "utf8") {
+        return ok(await fs.readFile(file, "utf8"));
+      }
+      return ok(await fs.readFile(file));
     } catch (e) {
       return err(`Could not read file ${file}: ${errorToString(e)}`);
     }

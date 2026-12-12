@@ -64,7 +64,7 @@ describe("create tool", () => {
         : await tool.run({ signal, transport, model, toolCall: call, data: config });
 
     expect(result).toEqual(err("File already exists"));
-    expect(await transport.readFile(signal, "exists.txt")).toEqual(ok("original"));
+    expect(await transport.readFile(signal, "exists.txt", "utf8")).toEqual(ok("original"));
   });
 
   it("returns an error if path resolution fails during validation", async () => {
@@ -93,7 +93,9 @@ describe("create tool", () => {
       success: true,
       data: { type: "custom-ir", data: { role: "file-mutate", path: "create-success.txt" } },
     });
-    expect(await transport.readFile(signal, "create-success.txt")).toEqual(ok("new contents"));
+    expect(await transport.readFile(signal, "create-success.txt", "utf8")).toEqual(
+      ok("new contents"),
+    );
     expect(await fileTracker.isOutdated(transport, signal, "create-success.txt")).toEqual(
       ok(false),
     );
