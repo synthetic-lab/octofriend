@@ -10,7 +10,7 @@ const diffArgs = [
   ...gitPatchOptions,
 ] as const;
 
-const gitDiffWorkingTreeTool = TOOL_BUILDER.withData<{}>()
+export const gitDiffWorkingTreeTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "git-diff-working-tree",
     description:
@@ -23,7 +23,7 @@ const gitDiffWorkingTreeTool = TOOL_BUILDER.withData<{}>()
     },
   }));
 
-const gitDiffStagedTool = TOOL_BUILDER.withData<{}>()
+export const gitDiffStagedTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "git-diff-staged",
     description: "Read changes staged for the next commit by comparing the index to HEAD.",
@@ -43,7 +43,7 @@ const gitDiffStagedTool = TOOL_BUILDER.withData<{}>()
     },
   }));
 
-const gitDiffRevisionsTool = TOOL_BUILDER.withData<{}>()
+export const gitDiffRevisionsTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "git-diff-revisions",
     description:
