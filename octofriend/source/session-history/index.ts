@@ -357,12 +357,11 @@ export function rewindActiveHistoryPath({
   session: Session;
   history: readonly HistoryNode[];
   firstDiscardedIndex: number;
-}): readonly HistoryNode[] {
-  if (firstDiscardedIndex === history.length) return history;
+}): [Session, readonly HistoryNode[]] {
+  if (firstDiscardedIndex === history.length) return [session, history];
   if (firstDiscardedIndex === 0) {
     // make a new session when the first index of history is discarded
-    Object.assign(session, createSession(session.metadata.cwd, session.metadata.cliArgs));
-    return [];
+    return [createSession(session.metadata.cwd, session.metadata.cliArgs), []];
   }
   const endpoint = history[firstDiscardedIndex - 1];
   if (endpoint == null) throw new Error("Rewind target is missing from history.");
@@ -379,7 +378,7 @@ export function rewindActiveHistoryPath({
     if (updated == null) throw new SessionNotFoundError(sessionId);
     maybeRestoreSessionPreview(tx, sessionId, retained);
   });
-  return retained;
+  return [session, retained];
 }
 
 export function updateActiveHistoryPath({
@@ -394,7 +393,7 @@ export function updateActiveHistoryPath({
   firstDiscardedIndex: number;
   itemsToInsert: NonEmptyHistoryItems;
   modelJson: string;
-}): HistoryNode[] {
+}): [Session, readonly HistoryNode[]] {
   if (
     !Number.isInteger(firstDiscardedIndex) ||
     firstDiscardedIndex < 0 ||
@@ -408,8 +407,7 @@ export function updateActiveHistoryPath({
       ? createSession(session.metadata.cwd, session.metadata.cliArgs)
       : session;
   const inserted = insertHistoryItems(target, prefix, itemsToInsert, modelJson);
-  if (target !== session) Object.assign(session, target);
-  return [...prefix, ...inserted];
+  return [target, [...prefix, ...inserted]];
 }
 
 export function insertHistoryItems(

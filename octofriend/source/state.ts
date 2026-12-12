@@ -99,17 +99,19 @@ type SessionControls = {
   newSession: (cwd: string, cliArgs: ParsedCliArgs, env: BootEnv) => Promise<Session>;
 };
 
+export type LiveSessionMode = {
+  mode: "live";
+  config: Config;
+  transport: Transport;
+  session: Session;
+  trajectory: LiveTrajectory;
+  liveMode: LiveMirror;
+  control: SessionControls & { updateConfig: (config: Config) => void };
+};
+
 export type SessionMode =
   | { mode: "booting"; control: SessionControls }
-  | {
-      mode: "live";
-      config: Config;
-      transport: Transport;
-      session: Session;
-      trajectory: LiveTrajectory;
-      liveMode: LiveMirror;
-      control: SessionControls & { updateConfig: (config: Config) => void };
-    }
+  | LiveSessionMode
   | {
       mode: "lost";
       config: Config;
@@ -211,18 +213,19 @@ export function inputFieldAvailable(
 }
 
 function appendAndPersistHistory(
-  session: Session,
+  sessionMode: LiveSessionMode,
   prevHistory: readonly HistoryNode[],
   itemsToInsert: NonEmptyHistoryItems,
   model: ModelConfig,
-): HistoryNode[] {
-  return updateActiveHistoryPath({
-    session,
+) {
+  const [session, history] = updateActiveHistoryPath({
+    session: sessionMode.session,
     history: prevHistory,
     firstDiscardedIndex: prevHistory.length,
     itemsToInsert,
     modelJson: serializeModelJson(model),
   });
+  return { sessionMode: { ...sessionMode, session }, history };
 }
 
 // The inflight mirror belongs to the root conversation; child streams only tick the byte
@@ -263,23 +266,23 @@ export const useAppStore = create<UiState>((set, get) => {
   };
 
   const createTrajectory = (args: {
-    session: Session;
     history: readonly HistoryNode[];
     config: Config;
     transport: Transport;
     protocol: protocols.Protocol<Backend>;
   }): LiveTrajectory => {
-    const { session, history, config, transport, protocol } = args;
+    const { history, config, transport, protocol } = args;
     const exitController = new AbortController();
     const throttle = throttledBuffer<Partial<UiState>>(300, set);
     let responseByteCount = 0;
     let compactionByteCount = 0;
     let rewindInterruptedTurn = false;
 
-    const isCurrent = () => {
+    const currentLiveMode = () => {
       const mode = get().sessionMode;
-      return mode.mode === "live" && mode.trajectory.instance === instance;
+      return mode.mode === "live" && mode.trajectory.instance === instance ? mode : null;
     };
+    const isCurrent = () => currentLiveMode() != null;
 
     const handlePersistenceError = (error: unknown): boolean => {
       if (!(error instanceof SessionNotFoundError)) return false;
@@ -293,7 +296,7 @@ export const useAppStore = create<UiState>((set, get) => {
                 config: state.sessionMode.config,
                 transport: state.sessionMode.transport,
                 trajectory: state.sessionMode.trajectory,
-                sessionId: session.metadata.sessionId,
+                sessionId: sessionNotFound.sessionId,
                 sessionLostError: sessionNotFound.message,
               },
             },
@@ -310,16 +313,14 @@ export const useAppStore = create<UiState>((set, get) => {
     const insertIrs = (irs: OctoIR[]) => {
       const items = irs.map<HistoryItem>(ir => ({ type: "llm-ir", ir }));
       if (!hasHistoryItems(items)) return;
-      const startIndex = get().history.length;
-      set(state => {
-        return {
-          history: appendAndPersistHistory(session, state.history, items, currentModel()),
-          inflightResponse: null,
-        };
-      });
+      const sessionMode = currentLiveMode();
+      if (!sessionMode) return;
+      const previous = get().history;
+      const updated = appendAndPersistHistory(sessionMode, previous, items, currentModel());
+      set({ ...updated, inflightResponse: null });
       // One database transaction for the entire commit; retain every IR's node identity
       // for rewinds and subsequent nested-trajectory overwrites.
-      for (const node of get().history.slice(startIndex)) {
+      for (const node of updated.history.slice(previous.length)) {
         if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
       }
     };
@@ -503,7 +504,8 @@ export const useAppStore = create<UiState>((set, get) => {
           }
         },
         rewind: ({ removed, content }) => {
-          if (!isCurrent()) return;
+          const sessionMode = currentLiveMode();
+          if (!sessionMode) return;
           if (removed.length > 0) {
             const rewindDraft = (state: UiState) => {
               const textParts = content?.filter(part => part.type === "text") || [];
@@ -522,12 +524,16 @@ export const useAppStore = create<UiState>((set, get) => {
                 node => node.nodeId === first.nodeId,
               );
               // Moving the active path retains the old branch without resurrecting it on reload.
-              const history = rewindActiveHistoryPath({
-                session,
+              const [session, history] = rewindActiveHistoryPath({
+                session: sessionMode.session,
                 history: currentHistory,
                 firstDiscardedIndex,
               });
-              set(state => ({ history, ...rewindDraft(state) }));
+              set(state => ({
+                sessionMode: { ...sessionMode, session },
+                history,
+                ...rewindDraft(state),
+              }));
             } catch (e) {
               if (!handlePersistenceError(e)) throw e;
               set(rewindDraft);
@@ -681,7 +687,6 @@ export const useAppStore = create<UiState>((set, get) => {
       if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
     }
     const trajectory = createTrajectory({
-      session: args.session,
       history: repairedHistory,
       config: args.config,
       transport: args.transport,
@@ -732,7 +737,7 @@ export const useAppStore = create<UiState>((set, get) => {
     transport: Transport;
     trajectory: LiveTrajectory;
     liveMode: LiveMirror;
-  }): Extract<SessionMode, { mode: "live" }> => ({
+  }): LiveSessionMode => ({
     mode: "live",
     ...args,
     control: {
@@ -852,16 +857,16 @@ export const useAppStore = create<UiState>((set, get) => {
     },
 
     notify: notif => {
-      const { sessionMode } = get();
+      const { sessionMode, history } = get();
       if (sessionMode.mode !== "live") return;
-      set({
-        history: appendAndPersistHistory(
-          sessionMode.session,
-          get().history,
+      set(
+        appendAndPersistHistory(
+          sessionMode,
+          history,
           [{ type: "notification", content: notif }],
           currentModel(),
         ),
-      });
+      );
     },
 
     setUnchained: unchained => {
