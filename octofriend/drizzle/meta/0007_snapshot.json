@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "52e21f64-e3b4-48cc-915e-1d00650de276",
+  "id": "30429591-c37e-45fc-863b-39768e3ecfa6",
   "prevId": "4af3ada5-ab90-4436-9ce8-f6323fcbc18e",
   "tables": {
     "input_history": {
@@ -457,6 +457,13 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
         }
       },
       "indexes": {
@@ -639,19 +646,12 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
         }
       },
       "indexes": {
-        "trees_cwd_updated_at_idx": {
-          "name": "trees_cwd_updated_at_idx",
-          "columns": ["cwd", "\"updated_at\" DESC"],
+        "trees_cwd_idx": {
+          "name": "trees_cwd_idx",
+          "columns": ["cwd"],
           "isUnique": false
         }
       },
@@ -699,14 +699,6 @@
     "columns": {}
   },
   "internal": {
-    "indexes": {
-      "trees_cwd_updated_at_idx": {
-        "columns": {
-          "\"updated_at\" DESC": {
-            "isExpression": true
-          }
-        }
-      }
-    }
+    "indexes": {}
   }
 }

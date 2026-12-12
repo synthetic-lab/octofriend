@@ -15,11 +15,8 @@ export const trees = sqliteTable(
   {
     id: integer().primaryKey({ autoIncrement: true }),
     cwd: text().notNull(),
-    updatedAt: integer()
-      .notNull()
-      .$onUpdate(() => Date.now()),
   },
-  table => [index("trees_cwd_updated_at_idx").on(table.cwd, sql`${table.updatedAt} DESC`)],
+  table => [index("trees_cwd_idx").on(table.cwd)],
 );
 
 export const previews = sqliteTable("previews", {
@@ -43,6 +40,9 @@ export const sessions = sqliteTable(
       .notNull()
       .references(() => trees.id, { onDelete: "cascade" }),
     endpointNodeId: integer(),
+    updatedAt: integer()
+      .notNull()
+      .$onUpdate(() => Date.now()),
   },
   table => [
     index("sessions_tree_id_idx").on(table.treeId),

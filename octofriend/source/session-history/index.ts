@@ -89,14 +89,14 @@ export function listSessions(cwd: string): SessionSummary[] {
   return db()
     .select({
       sessionId: sessions.name,
-      updatedAt: trees.updatedAt,
+      updatedAt: sessions.updatedAt,
       preview: previews.preview,
     })
     .from(sessions)
     .innerJoin(trees, eq(trees.id, sessions.treeId))
     .leftJoin(previews, eq(previews.sessionId, sessions.name))
     .where(eq(trees.cwd, cwd))
-    .orderBy(desc(trees.updatedAt))
+    .orderBy(desc(sessions.updatedAt))
     .all();
 }
 
@@ -370,7 +370,6 @@ export function rewindActiveHistoryPath({
       .get();
     if (updated == null) throw new SessionNotFoundError(sessionId);
     maybeRestoreSessionPreview(tx, sessionId, retained);
-    tx.update(trees).set({ updatedAt: Date.now() }).where(eq(trees.id, treeId)).run();
   });
   return retained;
 }
@@ -454,7 +453,6 @@ export function insertHistoryItems(
       .set({ endpointNodeId: currParentId })
       .where(eq(sessions.name, sessionId))
       .run();
-    tx.update(trees).set({ updatedAt: Date.now() }).where(eq(trees.id, treeId)).run();
     return { treeId, launchId, insertedNodes };
   });
 
