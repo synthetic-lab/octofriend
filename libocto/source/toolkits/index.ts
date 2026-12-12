@@ -16,6 +16,7 @@ export * as create from "./create/index.ts";
 export * as edit from "./edit/index.ts";
 export * as explore from "./explore/index.ts";
 export * as fetch from "./fetch/index.ts";
+export * as gitDiff from "./git-diff/index.ts";
 export * as glob from "./glob/index.ts";
 export * as grep from "./grep/index.ts";
 export * as list from "./list/index.ts";

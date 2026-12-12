@@ -7,6 +7,7 @@ export const octoAgent = agent
   .use(toolkits.read.toolkit)
   .use(toolkits.partialRead.toolkit)
   .use(toolkits.list.toolkit)
+  .use(toolkits.gitDiff.toolkit)
   .use(toolkits.shell.toolkit)
   .use(toolkits.edit.toolkit)
   .use(toolkits.fetch.toolkit)

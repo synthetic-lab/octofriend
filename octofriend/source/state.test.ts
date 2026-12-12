@@ -28,6 +28,7 @@ import {
   err,
   meaningfulTailIR,
   ok,
+  unwrap,
   type Agent,
   type AssistantMessage,
   type LoweredIR,
@@ -380,7 +381,7 @@ async function bootSession(queue: ProtocolQueueItem[]) {
     },
   );
   await waitFor(currentLive);
-  return { session, protocolCalls: calls };
+  return { session, protocolCalls: calls, transport };
 }
 
 async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) {
@@ -633,6 +634,71 @@ describe("runnable session hydration", () => {
   });
 });
 
+describe("Git tools", () => {
+  it.each(["root", "explore"])(
+    "%s reads both sides of the index without a permission prompt",
+    async agent => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "octo-git-"));
+      tempDirs.push(cwd);
+      const task = "Review uncommitted work";
+      const delegate: OctoToolCall = {
+        type: "tool-call",
+        name: "explore",
+        toolCallId: "delegate",
+        original: { task },
+        parsed: { task },
+      };
+      const calls: OctoAssistant["toolCalls"] = [
+        {
+          type: "tool-call",
+          name: "git-diff",
+          toolCallId: "staged",
+          original: { staged: true },
+          parsed: { staged: true },
+        },
+        { type: "tool-call", name: "git-diff", toolCallId: "unstaged", original: {}, parsed: {} },
+      ];
+      const review = () => okResult(assistantMessage({ toolCalls: calls }));
+      const { transport, protocolCalls } = await bootSession(
+        agent === "root"
+          ? [review, plain("Done")]
+          : [
+              () => okResult(assistantMessage({ toolCalls: [delegate] })),
+              review,
+              plain("Reviewed the changes"),
+              plain("Done"),
+            ],
+      );
+      transport.cwd = cwd;
+      const signal = AbortSignal.timeout(10_000);
+      unwrap(await transport.shell(signal, "git init --quiet", 5000));
+      const file = path.join(cwd, "notes.txt");
+      await fs.writeFile(file, "committed line\n");
+      unwrap(await transport.shell(signal, "git add notes.txt", 5000));
+      unwrap(
+        await transport.shell(
+          signal,
+          "git -c user.name=Octo -c user.email=octo@example.com -c core.hooksPath=/dev/null commit --no-gpg-sign -m initial",
+          5000,
+        ),
+      );
+      await fs.writeFile(file, "staged line\n");
+      unwrap(await transport.shell(signal, "git add notes.txt", 5000));
+      await fs.writeFile(file, "working line\n");
+      await fs.writeFile(path.join(cwd, "new.txt"), "untracked\n");
+
+      await waitForNextTurn(() => respond(task));
+      const outputs = protocolCalls[agent === "root" ? 1 : 2].irs.filter(
+        ir => ir.role === "tool-output",
+      );
+      expect(outputs.map(ir => ir.content)).toEqual([
+        [{ type: "text", content: expect.stringContaining("+staged line") }],
+        [{ type: "text", content: expect.stringContaining("-staged line\n+working line") }],
+      ]);
+    },
+  );
+});
+
 describe("explore subagent", () => {
   it("auto-allows exploration and persists child progress in one trajectory row", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "octo-explore-test-"));
@@ -681,6 +747,7 @@ describe("explore subagent", () => {
       await waitFor(() => protocolCalls.length === 3 && useAppStore.getState().byteCount > 0);
       expect(protocolCalls[0].tools).toContain("explore");
       expect(protocolCalls[1].tools.sort()).toEqual([
+        "git-diff",
         "glob",
         "grep",
         "list",

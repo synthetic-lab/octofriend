@@ -16,6 +16,7 @@ export type ProcessSpawnOptions = {
 
 export type ProcessExecFileOptions = {
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   timeout?: number;
   maxBuffer?: number;
 };

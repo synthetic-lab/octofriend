@@ -8,6 +8,7 @@ export const SKIP_CONFIRMATION_TOOLS: Array<keyof OctoToolRegistry> = [
   "read",
   "partial-read",
   "list",
+  "git-diff",
   "skill",
   "web-search",
   "fetch",
