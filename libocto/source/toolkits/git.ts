@@ -23,7 +23,7 @@ export function isGitRevision(ref: string) {
 export async function runGit(
   signal: AbortSignal,
   transport: Transport,
-  args: ["status" | "diff" | "log" | "show", ...string[]],
+  args: readonly ["status" | "diff" | "log" | "show", ...string[]],
   paths: string[] | undefined,
 ): Promise<Result<Content & { type: "output" }, string>> {
   if (signal.aborted) return err(USER_ABORTED_ERROR_MESSAGE);
@@ -49,11 +49,7 @@ export async function runGit(
         if (signal.aborted) {
           resolve(err(USER_ABORTED_ERROR_MESSAGE));
         } else if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          resolve(
-            err(
-              "Git output exceeded 64 KiB. Narrow the paths or history range, or use a path-scoped git-diff for a large commit.",
-            ),
-          );
+          resolve(err("Git output exceeded 64 KiB. Use pathFilters to narrow the results."));
         } else if (error) {
           resolve(err((stderr.trim() || error.message).slice(0, 4096)));
         } else if (stdout.includes("\0")) {

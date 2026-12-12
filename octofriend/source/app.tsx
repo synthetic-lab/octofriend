@@ -2146,7 +2146,9 @@ function SubagentTrajectoryRenderer({
             };
           case "list":
             return { ...base, detail: call.parsed.dirPath || cwd };
-          case "git-diff":
+          case "git-diff-working-tree":
+          case "git-diff-staged":
+          case "git-diff-revisions":
             return { ...base, detail: gitToolDetails(call) || null };
           case "grep":
           case "glob":
@@ -2503,10 +2505,11 @@ function toolFailureAction(toolCall: ToolFailureItem["toolCall"]): {
 function gitToolDetails(call: Extract<RootToolCallRequest, { name: `git-${string}` }>) {
   const pathFilters = call.parsed.pathFilters ?? [];
   switch (call.name) {
-    case "git-diff": {
-      const { staged, base, head } = call.parsed;
-      return [staged && "--staged", base, head, ...pathFilters].filter(Boolean).join(" ");
-    }
+    case "git-diff-working-tree":
+    case "git-diff-staged":
+      return pathFilters.join(" ");
+    case "git-diff-revisions":
+      return [call.parsed.base, call.parsed.head, ...pathFilters].join(" ");
   }
 }
 
@@ -2532,7 +2535,9 @@ function ToolMessageRenderer({
       return <PartialReadToolRenderer item={parsedToolSchema(item)} />;
     case "list":
       return <ListToolRenderer item={parsedToolSchema(item)} />;
-    case "git-diff":
+    case "git-diff-working-tree":
+    case "git-diff-staged":
+    case "git-diff-revisions":
       return (
         <ToolCallRow
           name={item.name}

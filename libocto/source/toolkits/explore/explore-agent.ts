@@ -28,7 +28,7 @@ Mention unresolved questions only when they affect the task.
 export const exploreAgent = {
   systemPrompt: exploreSystemPrompt,
   tools: {
-    "git-diff": gitDiff.gitDiffTool,
+    ...gitDiff.toolkit.tools,
     read: read.readTool,
     "partial-read": partialRead.partialReadTool,
     list: list.listTool,
