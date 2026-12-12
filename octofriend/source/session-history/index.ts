@@ -1,5 +1,5 @@
 import { ParsedCliArgs } from "../cli/cli-args.ts";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray, sql } from "drizzle-orm";
 import { db, DbTransaction, schema } from "../db/db.ts";
 import { OctoIR } from "../ir/octo-ir.ts";
 import {
@@ -50,7 +50,6 @@ export type SessionMetadata = {
 
 export type Session = {
   metadata: SessionMetadata;
-  treeId: number | null;
   launchId: number | null;
 };
 
@@ -80,7 +79,6 @@ export function endpointModelJson(history: readonly HistoryNode[]): string | nul
 export function createSession(cwd: string, cliArgs: ParsedCliArgs): Session {
   return {
     metadata: { sessionId: null, cwd, cliArgs },
-    treeId: null,
     launchId: null,
   };
 }
@@ -88,13 +86,14 @@ export function createSession(cwd: string, cliArgs: ParsedCliArgs): Session {
 export function listSessions(cwd: string): SessionSummary[] {
   return db()
     .select({
-      sessionId: sessions.name,
+      sessionId: sessions.sessionUuid,
       updatedAt: sessions.updatedAt,
       preview: previews.preview,
     })
     .from(sessions)
-    .innerJoin(trees, eq(trees.id, sessions.treeId))
-    .leftJoin(previews, eq(previews.sessionId, sessions.name))
+    .innerJoin(treeNodes, eq(treeNodes.id, sessions.endpointNodeId))
+    .innerJoin(trees, eq(trees.id, treeNodes.treeId))
+    .leftJoin(previews, eq(previews.sessionId, sessions.sessionUuid))
     .where(eq(trees.cwd, cwd))
     .orderBy(desc(sessions.updatedAt))
     .all();
@@ -102,17 +101,22 @@ export function listSessions(cwd: string): SessionSummary[] {
 
 export function deleteSession(sessionId: string): boolean {
   return db().transaction(tx => {
+    const endpointTree = tx
+      .select({ treeId: treeNodes.treeId })
+      .from(treeNodes)
+      .where(eq(treeNodes.id, sessions.endpointNodeId));
     const saved = tx
       .delete(sessions)
-      .where(eq(sessions.name, sessionId))
-      .returning({ treeId: sessions.treeId })
+      .where(eq(sessions.sessionUuid, sessionId))
+      .returning({ treeId: sql<number>`${endpointTree}` })
       .get();
     if (saved == null) return false;
     const { treeId } = saved;
     const otherSession = tx
       .select({ id: sessions.id })
       .from(sessions)
-      .where(eq(sessions.treeId, treeId))
+      .innerJoin(treeNodes, eq(treeNodes.id, sessions.endpointNodeId))
+      .where(eq(treeNodes.treeId, treeId))
       .get();
     if (otherSession != null) return true;
 
@@ -165,8 +169,8 @@ export function listPreviousSessions(
 
 export function loadSession(sessionId: string): LoadedSession | null {
   const saved = loadSessionTree(sessionId);
-  if (saved?.endpointNodeId == null) return null;
-  const { tree } = saved;
+  if (saved == null) return null;
+  const { tree } = saved.endpoint;
 
   const nodesById = new Map<number, SessionTreeNode>();
   for (const node of tree.nodes) nodesById.set(node.id, node);
@@ -192,7 +196,6 @@ export function loadSession(sessionId: string): LoadedSession | null {
         cwd: tree.cwd,
         cliArgs,
       },
-      treeId: tree.id,
       launchId: null,
     },
     history,
@@ -202,24 +205,30 @@ export function loadSession(sessionId: string): LoadedSession | null {
 function loadSessionTree(sessionId: string) {
   return db()
     .query.sessions.findFirst({
-      where: (table, { eq }) => eq(table.name, sessionId),
+      where: (table, { eq }) => eq(table.sessionUuid, sessionId),
+      columns: { endpointNodeId: true },
       with: {
-        tree: {
+        endpoint: {
+          columns: {},
           with: {
-            nodes: {
+            tree: {
               with: {
-                historyItem: {
+                nodes: {
                   with: {
-                    requestFailedItem: true,
-                    compactionFailedItem: true,
-                    notification: true,
-                    llmIr: true,
-                  },
-                },
-                launch: {
-                  with: {
-                    local: true,
-                    docker: true,
+                    historyItem: {
+                      with: {
+                        requestFailedItem: true,
+                        compactionFailedItem: true,
+                        notification: true,
+                        llmIr: true,
+                      },
+                    },
+                    launch: {
+                      with: {
+                        local: true,
+                        docker: true,
+                      },
+                    },
                   },
                 },
               },
@@ -231,7 +240,7 @@ function loadSessionTree(sessionId: string) {
     .sync();
 }
 
-type SessionTree = NonNullable<ReturnType<typeof loadSessionTree>>["tree"];
+type SessionTree = NonNullable<ReturnType<typeof loadSessionTree>>["endpoint"]["tree"];
 type SessionTreeNode = SessionTree["nodes"][number];
 
 function historyNodeFromRow(node: SessionTreeNode): HistoryNode {
@@ -358,14 +367,13 @@ export function rewindActiveHistoryPath({
   const endpoint = history[firstDiscardedIndex - 1];
   if (endpoint == null) throw new Error("Rewind target is missing from history.");
   const { sessionId } = session.metadata;
-  const { treeId } = session;
-  if (sessionId == null || treeId == null) throw new Error("Rewind target has no saved session.");
+  if (sessionId == null) throw new Error("Rewind target has no saved session.");
   const retained = history.slice(0, firstDiscardedIndex);
   db().transaction(tx => {
     const updated = tx
       .update(sessions)
       .set({ endpointNodeId: endpoint.nodeId })
-      .where(and(eq(sessions.name, sessionId), eq(sessions.treeId, treeId)))
+      .where(eq(sessions.sessionUuid, sessionId))
       .returning({ id: sessions.id })
       .get();
     if (updated == null) throw new SessionNotFoundError(sessionId);
@@ -411,52 +419,52 @@ export function insertHistoryItems(
   modelJson: string,
 ): HistoryNode[] {
   // sessionId is null until the first durable history item is persisted; generate it lazily.
-  const sessionId = session.metadata.sessionId ?? crypto.randomUUID();
-  if (session.metadata.sessionId == null) {
-    session.metadata = { ...session.metadata, sessionId };
-  }
-
+  const { sessionId, cwd, cliArgs } = session.metadata;
   const result = db().transaction(tx => {
     // we don't create a session tree or uuid until at least one history item is available
-    const { treeId, endpointNodeId } = sessionForHistoryInsert(tx, session, sessionId);
+    const { treeId, endpointNodeId } = sessionForHistoryInsert(tx, sessionId, cwd);
     const parentNodeId = history.at(-1)?.nodeId ?? null;
-    if (parentNodeId !== endpointNodeId) {
-      maybeRestoreSessionPreview(tx, sessionId, history);
-    }
-    const launchId = session.launchId ?? createLaunch(tx, session.metadata.cliArgs);
+    const launchId = session.launchId ?? createLaunch(tx, cliArgs);
 
-    const insertedNodes: HistoryNode[] = [];
-    let currParentId = parentNodeId;
-    for (const historyItem of itemsToInsert) {
-      const insertedHistoryItemId = insertHistoryItem(tx, historyItem, modelJson);
-      maybeUpdateSessionPreview(tx, sessionId, historyItem);
-      const insertedTreeNode = tx
+    const insertNode = (item: HistoryItem, parentId: number | null): HistoryNode => {
+      const historyItemId = insertHistoryItem(tx, item, modelJson);
+      const node = tx
         .insert(treeNodes)
-        .values({
-          treeId,
-          historyItemId: insertedHistoryItemId,
-          parentId: currParentId,
-          isLeaf: true,
-          launchId,
-        })
+        .values({ treeId, historyItemId, parentId, isLeaf: true, launchId })
         .returning({ id: treeNodes.id })
         .get();
-      insertedNodes.push({
-        ...historyItem,
-        nodeId: insertedTreeNode.id,
+      return {
+        ...item,
+        nodeId: node.id,
         modelJson: modelJson === NO_MODEL_RECORDED ? null : modelJson,
-      });
-      currParentId = insertedTreeNode.id;
+      };
+    };
+
+    const [first, ...rest] = itemsToInsert;
+    let endpoint = insertNode(first, parentNodeId);
+    const insertedNodes = [endpoint];
+    for (const item of rest) {
+      endpoint = insertNode(item, endpoint.nodeId);
+      insertedNodes.push(endpoint);
     }
 
-    tx.update(sessions)
-      .set({ endpointNodeId: currParentId })
-      .where(eq(sessions.name, sessionId))
-      .run();
-    return { treeId, launchId, insertedNodes };
+    const sessionUuid = sessionId ?? crypto.randomUUID();
+    if (sessionId == null) {
+      tx.insert(sessions).values({ sessionUuid, endpointNodeId: endpoint.nodeId }).run();
+    } else {
+      tx.update(sessions)
+        .set({ endpointNodeId: endpoint.nodeId })
+        .where(eq(sessions.sessionUuid, sessionId))
+        .run();
+      if (parentNodeId !== endpointNodeId) {
+        maybeRestoreSessionPreview(tx, sessionId, history);
+      }
+    }
+    for (const item of itemsToInsert) maybeUpdateSessionPreview(tx, sessionUuid, item);
+    return { sessionUuid, launchId, insertedNodes };
   });
 
-  session.treeId = result.treeId;
+  if (sessionId == null) session.metadata = { ...session.metadata, sessionId: result.sessionUuid };
   session.launchId = result.launchId;
   return result.insertedNodes;
 }
@@ -480,24 +488,19 @@ export function overwriteLlmIrNode(nodeId: number, ir: OctoIR): Result<null, str
   return ok(null);
 }
 
-function sessionForHistoryInsert(tx: DbTransaction, session: Session, sessionId: string) {
-  const treeId = session.treeId;
-  if (treeId == null) {
-    const tree = tx
-      .insert(trees)
-      .values({ cwd: session.metadata.cwd })
-      .returning({ id: trees.id })
-      .get();
-    tx.insert(sessions).values({ name: sessionId, treeId: tree.id }).run();
+function sessionForHistoryInsert(tx: DbTransaction, sessionId: string | null, cwd: string) {
+  if (sessionId == null) {
+    const tree = tx.insert(trees).values({ cwd }).returning({ id: trees.id }).get();
     return { treeId: tree.id, endpointNodeId: null };
   }
 
   const saved = tx
-    .select({ treeId: sessions.treeId, endpointNodeId: sessions.endpointNodeId })
+    .select({ treeId: treeNodes.treeId, endpointNodeId: sessions.endpointNodeId })
     .from(sessions)
-    .where(eq(sessions.name, sessionId))
+    .innerJoin(treeNodes, eq(treeNodes.id, sessions.endpointNodeId))
+    .where(eq(sessions.sessionUuid, sessionId))
     .get();
-  if (saved?.treeId !== treeId) throw new SessionNotFoundError(sessionId);
+  if (saved == null) throw new SessionNotFoundError(sessionId);
   return saved;
 }
 

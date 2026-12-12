@@ -396,12 +396,12 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "previews_session_id_sessions_name_fk": {
-          "name": "previews_session_id_sessions_name_fk",
+        "previews_session_id_sessions_session_uuid_fk": {
+          "name": "previews_session_id_sessions_session_uuid_fk",
           "tableFrom": "previews",
           "tableTo": "sessions",
           "columnsFrom": ["session_id"],
-          "columnsTo": ["name"],
+          "columnsTo": ["session_uuid"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -437,16 +437,9 @@
           "notNull": true,
           "autoincrement": true
         },
-        "name": {
-          "name": "name",
+        "session_uuid": {
+          "name": "session_uuid",
           "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "tree_id": {
-          "name": "tree_id",
-          "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
@@ -455,7 +448,7 @@
           "name": "endpoint_node_id",
           "type": "integer",
           "primaryKey": false,
-          "notNull": false,
+          "notNull": true,
           "autoincrement": false
         },
         "updated_at": {
@@ -467,15 +460,10 @@
         }
       },
       "indexes": {
-        "sessions_name_unique": {
-          "name": "sessions_name_unique",
-          "columns": ["name"],
+        "sessions_sessionUuid_unique": {
+          "name": "sessions_sessionUuid_unique",
+          "columns": ["session_uuid"],
           "isUnique": true
-        },
-        "sessions_tree_id_idx": {
-          "name": "sessions_tree_id_idx",
-          "columns": ["tree_id"],
-          "isUnique": false
         },
         "sessions_endpoint_node_id_idx": {
           "name": "sessions_endpoint_node_id_idx",
@@ -484,22 +472,13 @@
         }
       },
       "foreignKeys": {
-        "sessions_tree_id_trees_id_fk": {
-          "name": "sessions_tree_id_trees_id_fk",
-          "tableFrom": "sessions",
-          "tableTo": "trees",
-          "columnsFrom": ["tree_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "sessions_endpoint_node_id_tree_id_tree_nodes_id_tree_id_fk": {
-          "name": "sessions_endpoint_node_id_tree_id_tree_nodes_id_tree_id_fk",
+        "sessions_endpoint_node_id_tree_nodes_id_fk": {
+          "name": "sessions_endpoint_node_id_tree_nodes_id_fk",
           "tableFrom": "sessions",
           "tableTo": "tree_nodes",
-          "columnsFrom": ["endpoint_node_id", "tree_id"],
-          "columnsTo": ["id", "tree_id"],
-          "onDelete": "cascade",
+          "columnsFrom": ["endpoint_node_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
           "onUpdate": "no action"
         }
       },

@@ -23,7 +23,7 @@ export const previews = sqliteTable("previews", {
   sessionId: text()
     .notNull()
     .primaryKey()
-    .references(() => sessions.name, { onDelete: "cascade" }),
+    .references(() => sessions.sessionUuid, { onDelete: "cascade" }),
   preview: text(),
   previewType: text({ enum: ["latest-user-message"] }).notNull(),
   updatedAt: integer()
@@ -35,23 +35,15 @@ export const sessions = sqliteTable(
   "sessions",
   {
     id: integer().primaryKey({ autoIncrement: true }),
-    name: text().notNull().unique(),
-    treeId: integer()
+    sessionUuid: text().notNull().unique(),
+    endpointNodeId: integer()
       .notNull()
-      .references(() => trees.id, { onDelete: "cascade" }),
-    endpointNodeId: integer(),
+      .references(() => treeNodes.id, { onDelete: "restrict" }),
     updatedAt: integer()
       .notNull()
       .$onUpdate(() => Date.now()),
   },
-  table => [
-    index("sessions_tree_id_idx").on(table.treeId),
-    index("sessions_endpoint_node_id_idx").on(table.endpointNodeId),
-    foreignKey({
-      columns: [table.endpointNodeId, table.treeId],
-      foreignColumns: [treeNodes.id, treeNodes.treeId],
-    }).onDelete("cascade"),
-  ],
+  table => [index("sessions_endpoint_node_id_idx").on(table.endpointNodeId)],
 );
 
 export const localLaunches = sqliteTable("local_launches", {
@@ -197,15 +189,15 @@ export const treesRelations = relations(trees, ({ many }) => ({
 export const previewsRelations = relations(previews, ({ one }) => ({
   session: one(sessions, {
     fields: [previews.sessionId],
-    references: [sessions.name],
+    references: [sessions.sessionUuid],
   }),
 }));
 
 export const sessionsRelations = relations(sessions, ({ one }) => ({
   preview: one(previews),
-  tree: one(trees, {
-    fields: [sessions.treeId],
-    references: [trees.id],
+  endpoint: one(treeNodes, {
+    fields: [sessions.endpointNodeId],
+    references: [treeNodes.id],
   }),
 }));
 
