@@ -5,7 +5,7 @@ import { Transport, getEnvVar, prompt, toolkits } from "libocto";
 
 const LLM_INSTR_FILES = ["OCTO.md", "CLAUDE.md", "AGENTS.md"] as const;
 
-type SystemPromptData = Omit<Config, "lsp"> & toolkits.LspToolData;
+type SystemPromptData = Omit<Config, "lsp" | "search"> & toolkits.LspToolData;
 
 export const systemPrompt = prompt
   .withData<SystemPromptData>()
