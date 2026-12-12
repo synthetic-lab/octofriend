@@ -8,8 +8,9 @@ export default TOOL_BUILDER.withData<{}>()
     description: `
 Explores a portion of the current workspace in a read-only subagent. Use this when finding the
 relevant files, symbols, or conventions would otherwise require a long sequence of filesystem
-searches and file reads. The subagent can read files but cannot modify anything, ask the user
-questions, or run arbitrary commands.
+searches and file reads. The subagent can read files, inspect Git status and history, and compare
+revisions. Include the relevant revision IDs or branch names for a review. It cannot modify
+anything, ask the user questions, or run arbitrary commands.
 
 Pass a self-contained task: include the exact question to answer, any relevant starting points,
 and the format you want back.
