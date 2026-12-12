@@ -2150,6 +2150,7 @@ function SubagentTrajectoryRenderer({
           case "git-diff-staged":
           case "git-diff-revisions":
           case "git-log":
+          case "git-show":
             return { ...base, detail: gitToolDetails(call) || null };
           case "grep":
           case "glob":
@@ -2517,6 +2518,10 @@ function gitToolDetails(call: Extract<RootToolCallRequest, { name: `git-${string
         .filter(Boolean)
         .join(" ");
     }
+    case "git-show": {
+      const { revision = "HEAD", filePath } = call.parsed;
+      return filePath ? `${revision}:${filePath}` : [revision, ...pathFilters].join(" ");
+    }
   }
 }
 
@@ -2546,6 +2551,7 @@ function ToolMessageRenderer({
     case "git-diff-staged":
     case "git-diff-revisions":
     case "git-log":
+    case "git-show":
       return (
         <ToolCallRow
           name={item.name}
