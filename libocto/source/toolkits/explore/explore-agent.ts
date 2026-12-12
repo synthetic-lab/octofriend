@@ -1,5 +1,6 @@
 import { prompt } from "../../system-prompt.ts";
 import * as gitDiff from "../git-diff/index.ts";
+import * as gitLog from "../git-log/index.ts";
 import * as glob from "../glob/index.ts";
 import * as grep from "../grep/index.ts";
 import * as list from "../list/index.ts";
@@ -31,6 +32,7 @@ export const exploreAgent = {
     "git-diff-working-tree": gitDiff.gitDiffWorkingTreeTool,
     "git-diff-staged": gitDiff.gitDiffStagedTool,
     "git-diff-revisions": gitDiff.gitDiffRevisionsTool,
+    "git-log": gitLog.gitLogTool,
     read: read.readTool,
     "partial-read": partialRead.partialReadTool,
     list: list.listTool,
