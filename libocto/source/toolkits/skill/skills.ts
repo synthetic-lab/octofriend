@@ -156,7 +156,7 @@ export async function discoverSkills(
       if (seen.has(filePath)) continue;
       seen.add(filePath);
 
-      const content = await transport.readFile(signal, filePath);
+      const content = await transport.readFile(signal, filePath, "utf8");
       if (!content.success) {
         logger.log.warn(`Error reading skill file ${filePath}: ${content.error}`);
         continue;

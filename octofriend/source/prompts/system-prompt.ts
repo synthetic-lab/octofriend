@@ -213,7 +213,7 @@ async function getLlmInstrs(transport: Transport, signal: AbortSignal) {
   const instrs: LlmInstr[] = [];
 
   for (const targetPath of targetPaths) {
-    const contents = await transport.readFile(signal, targetPath.path);
+    const contents = await transport.readFile(signal, targetPath.path, "utf8");
     // The file can disappear between the directory scan and the read; skip it if so.
     if (!contents.success) continue;
     instrs.push({

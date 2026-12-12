@@ -70,7 +70,7 @@ describe("rewrite tool", () => {
         ? err(`Could not resolve path ${filePath}: ${code}: filesystem operation failed`)
         : err(`${code}: filesystem operation failed`),
     );
-    expect(await transport.readFile(signal, filePath)).toEqual(
+    expect(await transport.readFile(signal, filePath, "utf8")).toEqual(
       ok(stage === "modTime" ? "new contents" : "old contents"),
     );
     if (stage === "modTime") {
@@ -107,9 +107,9 @@ describe("rewrite tool", () => {
     await writing;
     controller.abort();
     await expect(result).resolves.toEqual(err("Could not write file cancel-rewrite.txt: Aborted"));
-    expect(await transport.readFile(new AbortController().signal, "cancel-rewrite.txt")).toEqual(
-      ok("old contents"),
-    );
+    expect(
+      await transport.readFile(new AbortController().signal, "cancel-rewrite.txt", "utf8"),
+    ).toEqual(ok("old contents"));
   });
 
   it("records a successful rewrite and updates its tracked timestamp", async () => {
@@ -128,7 +128,9 @@ describe("rewrite tool", () => {
       success: true,
       data: { type: "custom-ir", data: { role: "file-mutate", path: "rewrite-success.txt" } },
     });
-    expect(await transport.readFile(signal, "rewrite-success.txt")).toEqual(ok("new contents"));
+    expect(await transport.readFile(signal, "rewrite-success.txt", "utf8")).toEqual(
+      ok("new contents"),
+    );
     expect(await fileTracker.isOutdated(transport, signal, "rewrite-success.txt")).toEqual(
       ok(false),
     );

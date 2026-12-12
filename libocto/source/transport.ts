@@ -223,7 +223,12 @@ export interface Transport {
     callback: ProcessExecFileCallback | undefined,
   ): TransportProcess;
   writeFile: (signal: AbortSignal, file: string, contents: string) => Promise<Result<null, string>>;
-  readFile: (signal: AbortSignal, file: string) => Promise<Result<string, string>>;
+  readFile(signal: AbortSignal, file: string, encoding: "utf8"): Promise<Result<string, string>>;
+  readFile(
+    signal: AbortSignal,
+    file: string,
+    encoding: "buffer",
+  ): Promise<Result<Uint8Array, string>>;
   // Returns ok(false) only when the file genuinely doesn't exist; permission errors and
   // transport failures come back as errors rather than being silently treated as "missing".
   pathExists: (signal: AbortSignal, file: string) => Promise<Result<boolean, string>>;

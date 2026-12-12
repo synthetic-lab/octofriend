@@ -82,7 +82,7 @@ describe("FileTracker", () => {
     expect(await tracker.write(transport, signal, "file.txt", "written")).toEqual(
       ok("/repo/file.txt"),
     );
-    expect(await transport.readFile(signal, "file.txt")).toEqual(ok("written"));
+    expect(await transport.readFile(signal, "file.txt", "utf8")).toEqual(ok("written"));
     expect(await tracker.isOutdated(transport, signal, "file.txt")).toEqual(ok(false));
   });
 

@@ -1,5 +1,13 @@
 import tseslint from "typescript-eslint";
 
+const HOST_FS_MODULES = ["fs", "node:fs", "fs/promises", "node:fs/promises"];
+const HOST_FS_MESSAGE =
+  "Use a Transport for filesystem access; direct host fs access is reserved for transport implementations and host-local state.";
+const HOST_FS_DYNAMIC_IMPORT_SELECTORS = HOST_FS_MODULES.map(name => ({
+  selector: `ImportExpression[source.value='${name}']`,
+  message: HOST_FS_MESSAGE,
+}));
+
 // ESLint runs in WHITELIST mode: no `recommended` config presets are used.
 // Only the rules explicitly listed below are enforced, so upgrading ESLint or
 // typescript-eslint can never silently enable new rules. If you want a new
@@ -62,6 +70,7 @@ export default tseslint.config(
           selector: "ImportExpression[source.value='node:child_process']",
           message: "Spawn processes through a transport so that cleanup is handled for you.",
         },
+        ...HOST_FS_DYNAMIC_IMPORT_SELECTORS,
       ],
 
       // Terminal output has to go through octofriend/source/logger.ts, which buffers while
@@ -175,6 +184,14 @@ export default tseslint.config(
       "@typescript-eslint/no-non-null-asserted-optional-chain": "error",
       // `require()` breaks an ESM codebase's module assumptions.
       "@typescript-eslint/no-require-imports": "error",
+      // Keep this separate from core no-restricted-imports so fs exceptions don't also
+      // weaken the child_process restriction.
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          paths: HOST_FS_MODULES.map(name => ({ name, message: HOST_FS_MESSAGE })),
+        },
+      ],
       // `T extends any` disables the very checking it pretends to add.
       "@typescript-eslint/no-unnecessary-type-constraint": "error",
       // Class/interface merges that hide real member conflicts.
@@ -216,6 +233,23 @@ export default tseslint.config(
     files: ["octofriend/source/transports/local.ts"],
     rules: {
       "no-restricted-properties": "off",
+      "@typescript-eslint/no-restricted-imports": "off",
+    },
+  },
+  {
+    // These modules intentionally manage host-local config and application state, even when
+    // tools execute inside a remote transport.
+    files: [
+      "octofriend/source/app.tsx",
+      "octofriend/source/config.ts",
+      "octofriend/source/first-time-setup.tsx",
+      "octofriend/source/fs-utils.ts",
+      "octofriend/source/codex-oauth.ts",
+      "octofriend/source/db/migrate.ts",
+      "octofriend/source/db/setup.ts",
+    ],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": "off",
     },
   },
   {
@@ -226,7 +260,7 @@ export default tseslint.config(
     ],
     rules: {
       "no-restricted-imports": "off",
-      "no-restricted-syntax": "off",
+      "no-restricted-syntax": ["error", ...HOST_FS_DYNAMIC_IMPORT_SELECTORS],
     },
   },
   {
@@ -249,6 +283,7 @@ export default tseslint.config(
     ],
     rules: {
       "no-console": "off",
+      "@typescript-eslint/no-restricted-imports": "off",
     },
   },
   {

@@ -4,7 +4,7 @@ import { fileTracker } from "../file-tracker.ts";
 import { attemptUntrackedStat } from "../common.ts";
 import { fileReadIR } from "../file-ir.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
-import { isImagePath, loadImageFromPath } from "../../images.ts";
+import { encodeImage, isImagePath } from "../../images.ts";
 import { attempt } from "../../result.ts";
 import { LINE_NUMBER_PROMPT, withLineNumbers } from "../line-numbers.ts";
 
@@ -36,7 +36,9 @@ export const readTool = read.withCustomIR({ fileReadIR }).define(async () => ({
       const resolvedPath = await transport.resolvePath(signal, filePath);
       if (!resolvedPath.success) return resolvedPath;
       return attempt(`Could not read image ${filePath}`, async () => {
-        const image = await loadImageFromPath(resolvedPath.data);
+        const bytes = await transport.readFile(signal, resolvedPath.data, "buffer");
+        if (!bytes.success) return bytes;
+        const image = encodeImage(resolvedPath.data, bytes.data);
         const recorded = await fileTracker.recordFileReadTimestamp(transport, signal, filePath);
         if (!recorded.success) return recorded;
         return customIR.fileReadIR({ content: `Image file: ${resolvedPath.data}`, image });

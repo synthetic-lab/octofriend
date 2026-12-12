@@ -17,6 +17,11 @@ const model = {
   countTokens: defaultCountTokens,
 };
 
+const IMAGE_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+  "base64",
+);
+
 function createTransport(files: Record<string, string>): Transport {
   return new MockTransport({ cwd: "/repo", files });
 }
@@ -38,6 +43,17 @@ function readToolCall(args: { filePath: string }) {
     original: { name: "read" as const, arguments: args },
     parsed: { name: "read" as const, arguments: args },
   };
+}
+
+async function runRead(transport: Transport, filePath: string) {
+  const tool = await createReadTool(transport);
+  return tool.run({
+    signal: new AbortController().signal,
+    transport,
+    model,
+    toolCall: readToolCall({ filePath }),
+    data: {},
+  });
 }
 
 type ObjectJsonSchema = {
@@ -73,32 +89,51 @@ describe("read tool", () => {
     },
   );
 
-  it("propagates an image timestamp failure instead of reporting a successful read", async () => {
+  it("reads image bytes through the transport instead of the host filesystem", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "octo-read-image-"));
     const filePath = path.join(directory, "image.png");
     try {
-      await writeFile(
-        filePath,
-        Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
-          "base64",
-        ),
-      );
-      const transport = new MockTransport({});
-      transport.modTime = async () => err("Could not get modified time: EIO");
-      const tool = await createReadTool(transport);
-      expect(
-        await tool.run({
-          signal: new AbortController().signal,
-          transport,
-          model,
-          toolCall: readToolCall({ filePath }),
-          data: {},
-        }),
-      ).toEqual(err("Could not get modified time: EIO"));
+      await writeFile(filePath, "host bytes that must not be read");
+      const transport = new MockTransport({ files: { [filePath]: IMAGE_BYTES } });
+      const result = unwrap(await runRead(transport, filePath));
+
+      expect(result.type).toBe("custom-ir");
+      if (result.type !== "custom-ir") return;
+      expect(result.data).toMatchObject({
+        role: "file-read",
+        content: `Image file: ${filePath}`,
+        image: {
+          mimeType: "image/png",
+          base64Data: IMAGE_BYTES.toString("base64"),
+          dataUrl: `data:image/png;base64,${IMAGE_BYTES.toString("base64")}`,
+          filePath,
+          sizeBytes: IMAGE_BYTES.byteLength,
+        },
+      });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("does not fall back to a host image when the transport read fails", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "octo-read-image-"));
+    const filePath = path.join(directory, "image.png");
+    try {
+      await writeFile(filePath, "host bytes that must not be read");
+      const transport = new MockTransport({});
+
+      expect(await runRead(transport, filePath)).toEqual(err(`No such file: ${filePath}`));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates an image timestamp failure instead of reporting a successful read", async () => {
+    const filePath = "/repo/image.png";
+    const transport = new MockTransport({ files: { [filePath]: IMAGE_BYTES } });
+    transport.modTime = async () => err("Could not get modified time: EIO");
+
+    expect(await runRead(transport, filePath)).toEqual(err("Could not get modified time: EIO"));
   });
 
   it("only exposes filePath in its arguments", async () => {

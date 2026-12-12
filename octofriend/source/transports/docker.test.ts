@@ -159,6 +159,23 @@ describe("DockerTransport", () => {
     expect(await output).toEqual(ok("hello"));
   });
 
+  it("reads binary files through base64 inside the container", async () => {
+    const { transport, children, spawn } = await harness();
+    const controller = new AbortController();
+    const bytes = Buffer.from([0, 255, 1, 2, 128, 10]);
+
+    const reading = transport.readFile(controller.signal, "/workspace/image.png", "buffer");
+    expect(spawn).toHaveBeenCalledWith(
+      "docker",
+      ["exec", "-i", "sandbox", "/bin/sh", "-c", "base64 /workspace/image.png"],
+      expect.objectContaining({ detached: true }),
+    );
+    children[0].stdout.write(`${bytes.toString("base64")}\n`);
+    children[0].finish(0);
+
+    expect(await reading).toEqual(ok(bytes));
+  });
+
   it("loads background tools and runs background commands in the container", async () => {
     const { transport, children, spawn } = await harness();
     const controller = new AbortController();

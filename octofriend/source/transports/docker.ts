@@ -292,10 +292,34 @@ export class DockerTransport implements Transport {
     return ok(null);
   }
 
-  async readFile(signal: AbortSignal, file: string): Promise<Result<string, string>> {
-    const output = await this.dockerExec(signal, ["cat", file], 10000);
-    if (!output.success) return err(`Could not read file ${file}: ${errorToString(output.error)}`);
-    return ok(output.data);
+  readFile(signal: AbortSignal, file: string, encoding: "utf8"): Promise<Result<string, string>>;
+  readFile(
+    signal: AbortSignal,
+    file: string,
+    encoding: "buffer",
+  ): Promise<Result<Uint8Array, string>>;
+  async readFile(
+    signal: AbortSignal,
+    file: string,
+    encoding: "utf8" | "buffer",
+  ): Promise<Result<string | Uint8Array, string>> {
+    if (encoding === "utf8") {
+      const output = await this.dockerExec(signal, ["cat", file], 10000);
+      if (!output.success) {
+        return err(`Could not read file ${file}: ${errorToString(output.error)}`);
+      }
+      return ok(output.data);
+    }
+
+    const output = await this.dockerExec(signal, ["base64", file], 10000);
+    if (!output.success) {
+      return err(`Could not read file ${file}: ${errorToString(output.error)}`);
+    }
+    const base64 = output.data.replace(/\s/g, "");
+    if (base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+      return err(`Could not decode file ${file}: invalid base64 output`);
+    }
+    return ok(Buffer.from(base64, "base64"));
   }
 
   async modTime(signal: AbortSignal, file: string): Promise<Result<number, string>> {

@@ -1,4 +1,3 @@
-import fs from "fs/promises";
 import path from "path";
 
 // NOTE: not every model will support all image mime types.
@@ -43,30 +42,13 @@ export function getMimeTypeFromPath(filePath: string): ImageMimeType {
   return mimeType;
 }
 
-async function readImageFile(filePath: string): Promise<Buffer> {
-  try {
-    return await fs.readFile(filePath);
-  } catch (error) {
-    throw new Error(`Failed to read image file ${filePath}: ${error}`);
-  }
-}
-
-function bufferToBase64(buffer: Buffer): string {
-  return buffer.toString("base64");
-}
-
 export function createDataUrl(mimeType: ImageMimeType, base64Data: string): string {
   return `data:${mimeType};base64,${base64Data}`;
 }
 
-export async function loadImageFromPath(filePath: string): Promise<ImageInfo> {
+export function encodeImage(filePath: string, bytes: Uint8Array): ImageInfo {
   const mimeType = getMimeTypeFromPath(filePath);
-  if (!mimeType) {
-    throw new Error(`Unsupported image format for file: ${filePath}`);
-  }
-
-  const buffer = await readImageFile(filePath);
-  const base64Data = bufferToBase64(buffer);
+  const base64Data = Buffer.from(bytes).toString("base64");
   const dataUrl = createDataUrl(mimeType, base64Data);
 
   return {
@@ -74,7 +56,7 @@ export async function loadImageFromPath(filePath: string): Promise<ImageInfo> {
     base64Data,
     dataUrl,
     filePath,
-    sizeBytes: buffer.length,
+    sizeBytes: bytes.byteLength,
   };
 }
 
