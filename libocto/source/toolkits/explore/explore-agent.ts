@@ -24,11 +24,11 @@ Mention unresolved questions only when they affect the task.
 export const exploreAgent = {
   systemPrompt: exploreSystemPrompt,
   tools: {
-    read: read.toolkit,
-    "partial-read": partialRead.toolkit,
-    list: list.toolkit,
-    grep: grep.toolkit,
-    glob: glob.toolkit,
+    read: read.readTool,
+    "partial-read": partialRead.partialReadTool,
+    list: list.listTool,
+    grep: grep.grepTool,
+    glob: glob.globTool,
   },
   agents: {},
 };

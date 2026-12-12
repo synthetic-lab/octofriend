@@ -23,6 +23,6 @@ Every line of your summary must include a link (or multiple links) citing some p
 
 export const researcherAgent = {
   systemPrompt: researcherSystemPrompt,
-  tools: { fetch: fetch.toolkit, "web-search": webSearch.toolkit },
+  tools: { fetch: fetch.fetchTool, "web-search": webSearch.webSearchTool },
   agents: {},
 };

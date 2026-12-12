@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { fileTracker } from "../file-tracker.ts";
 import { attemptUntrackedStat } from "../common.ts";
@@ -24,7 +25,7 @@ Use partial-read when you only need a range of lines.
   ArgumentsSchema,
 });
 
-export const toolkit = read.withCustomIR({ fileReadIR }).define(async () => ({
+export const readTool = read.withCustomIR({ fileReadIR }).define(async () => ({
   async validate(signal, transport, toolCall) {
     return await attemptUntrackedStat(transport, signal, toolCall.parsed.arguments.filePath);
   },
@@ -47,3 +48,7 @@ export const toolkit = read.withCustomIR({ fileReadIR }).define(async () => ({
     return customIR.fileReadIR({ content: withLineNumbers(content.data) });
   },
 }));
+
+export const toolkit = {
+  tools: { read: readTool },
+} satisfies AgentToolkit;

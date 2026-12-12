@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { TOOL_BUILDER } from "../tool-def.ts";
 import { Transport } from "../../transport.ts";
@@ -19,7 +20,7 @@ async function validate(
   return ok(null);
 }
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const listTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "list",
     description:
@@ -43,3 +44,7 @@ export const toolkit = TOOL_BUILDER.withData<{}>()
       });
     },
   }));
+
+export const toolkit = {
+  tools: { list: listTool },
+} satisfies AgentToolkit;

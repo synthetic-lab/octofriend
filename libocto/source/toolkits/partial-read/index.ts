@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { fileTracker } from "../file-tracker.ts";
 import { attemptUntrackedStat } from "../common.ts";
@@ -40,7 +41,7 @@ Use this when you need context around a particular edit. For images, use read in
   ArgumentsSchema,
 });
 
-export const toolkit = partialRead.define(async () => ({
+export const partialReadTool = partialRead.define(async () => ({
   async validate(signal, transport, toolCall) {
     const args = toolCall.parsed.arguments;
     if (!Number.isInteger(args.offset) || args.offset < 1) {
@@ -71,3 +72,7 @@ export const toolkit = partialRead.define(async () => ({
     });
   },
 }));
+
+export const toolkit = {
+  tools: { "partial-read": partialReadTool },
+} satisfies AgentToolkit;

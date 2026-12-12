@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { USER_ABORTED_ERROR_MESSAGE } from "../common.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
@@ -9,7 +10,7 @@ import {
   type BackgroundProcessStatus,
 } from "../../background-process.ts";
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const manageBackgroundProcessTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "manage-background-process",
     description: `
@@ -74,6 +75,10 @@ period, waits for the process to die, and returns its final status plus any rema
       }
     },
   }));
+
+export const toolkit = {
+  tools: { "manage-background-process": manageBackgroundProcessTool },
+} satisfies AgentToolkit;
 
 function formatList(entries: BackgroundProcess[]): string {
   const running = entries.filter(entry => entry.status.state === "running");

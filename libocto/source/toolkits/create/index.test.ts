@@ -15,7 +15,7 @@ const model = {
 };
 
 async function createTool(transport: MockTransport) {
-  const tool = await create.toolkit({
+  const tool = await create.createTool({
     signal: new AbortController().signal,
     transport,
     model,

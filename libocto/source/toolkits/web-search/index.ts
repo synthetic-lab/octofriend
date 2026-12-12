@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { TOOL_BUILDER } from "../tool-def.ts";
 import { err, ok, attempt } from "../../result.ts";
@@ -23,7 +24,7 @@ const SearchResultsSchema = t.subtype({
   ),
 });
 
-export const toolkit = TOOL_BUILDER.withData<WebSearchData>()
+export const webSearchTool = TOOL_BUILDER.withData<WebSearchData>()
   .declare({
     name: "web-search",
     description: `
@@ -71,3 +72,7 @@ or to find data that was created after your training knowledge date cutoff.
       },
     };
   });
+
+export const toolkit = {
+  tools: { "web-search": webSearchTool },
+} satisfies AgentToolkit;

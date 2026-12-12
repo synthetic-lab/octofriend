@@ -21,7 +21,7 @@ function createTransport(files: Record<string, string>): Transport {
 }
 
 async function createReadTool(transport: Transport) {
-  const tool = await read.toolkit({
+  const tool = await read.readTool({
     signal: new AbortController().signal,
     transport,
     model,
@@ -32,7 +32,7 @@ async function createReadTool(transport: Transport) {
 }
 
 async function createPartialReadTool(transport: Transport) {
-  const tool = await partialRead.toolkit({
+  const tool = await partialRead.partialReadTool({
     signal: new AbortController().signal,
     transport,
     model,

@@ -2563,7 +2563,7 @@ function GlobRenderer({
   item,
   animate,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.glob.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.glob.globTool>;
   animate: boolean;
 }) {
   return (
@@ -2582,7 +2582,7 @@ function GrepRenderer({
   item,
   animate,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.grep.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.grep.grepTool>;
   animate: boolean;
 }) {
   return (
@@ -2624,7 +2624,7 @@ function GlobArg({ name, arg }: { name: string; arg: string | number | boolean |
 function SkillToolRenderer({
   item,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.skill.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.skill.skillTool>;
 }) {
   return (
     <TerminalFlex>
@@ -2642,7 +2642,7 @@ function ShellToolRenderer({
   item,
   animate,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.shell.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.shell.shellTool>;
   animate: boolean;
 }) {
   return (
@@ -2658,7 +2658,7 @@ function ShellToolRenderer({
 function BackgroundProcessToolRenderer({
   item,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.backgroundProcess.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.backgroundProcess.backgroundProcessTool>;
 }) {
   return (
     <TerminalFlex
@@ -2714,7 +2714,7 @@ function ManageBackgroundProcessToolRenderer({
   item,
   animate,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.manageBackgroundProcess.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.manageBackgroundProcess.manageBackgroundProcessTool>;
   animate: boolean;
 }) {
   const rowAnimate = ((): boolean => {
@@ -2772,14 +2772,14 @@ function ManageBackgroundProcessToolRenderer({
   );
 }
 
-function ReadToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits.read.toolkit> }) {
+function ReadToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits.read.readTool> }) {
   return <ToolCallRow name={item.name} details={item.arguments.filePath} animate={false} />;
 }
 function FetchToolRenderer({
   item,
   animate,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.fetch.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.fetch.fetchTool>;
   animate: boolean;
 }) {
   return <ToolCallRow name={item.name} details={item.arguments.url} animate={animate} />;
@@ -2787,7 +2787,7 @@ function FetchToolRenderer({
 function PartialReadToolRenderer({
   item,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.partialRead.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.partialRead.partialReadTool>;
 }) {
   return (
     <ToolCallRow
@@ -2797,7 +2797,7 @@ function PartialReadToolRenderer({
     />
   );
 }
-function ListToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits.list.toolkit> }) {
+function ListToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits.list.listTool> }) {
   return (
     <ToolCallRow
       name={item.name}
@@ -2806,7 +2806,7 @@ function ListToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits
     />
   );
 }
-function EditToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits.edit.toolkit> }) {
+function EditToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits.edit.editTool> }) {
   const themeColor = useColor();
   return (
     <TerminalFlex
@@ -2831,7 +2831,7 @@ function EditToolRenderer({ item }: { item: ParsedToolSchemaFrom<typeof toolkits
 function RewriteToolRenderer({
   item,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.rewrite.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.rewrite.rewriteTool>;
 }) {
   const { text, filePath, originalFileContents } = item.arguments;
   return (
@@ -2877,7 +2877,7 @@ function DiffEditRenderer({
 function CreateToolRenderer({
   item,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.create.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.create.createTool>;
 }) {
   const themeColor = useColor();
   return (
@@ -2908,7 +2908,7 @@ function McpToolRenderer({
   item,
   animate,
 }: {
-  item: ParsedToolSchemaFrom<typeof toolkits.mcp.toolkit>;
+  item: ParsedToolSchemaFrom<typeof toolkits.mcp.mcpTool>;
   animate: boolean;
 }) {
   return (

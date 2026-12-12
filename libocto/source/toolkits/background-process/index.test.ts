@@ -21,8 +21,8 @@ async function createTools(controller: AbortController) {
     },
     data: {},
   };
-  const start = await backgroundProcess.toolkit(context);
-  const manage = await manageBackgroundProcess.toolkit(context);
+  const start = await backgroundProcess.backgroundProcessTool(context);
+  const manage = await manageBackgroundProcess.manageBackgroundProcessTool(context);
   if (!start || !manage) throw new Error("Background process tools did not load");
   return {
     transport,

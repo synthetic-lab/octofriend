@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { TOOL_BUILDER } from "../tool-def.ts";
 import type { LspToolData } from "../../lsp/detect.ts";
@@ -10,7 +11,7 @@ import {
 } from "../../lsp/lsp-common.ts";
 import { getUsableLspExtensions } from "../../lsp/detect.ts";
 
-export const toolkit = TOOL_BUILDER.withData<LspToolData>().dynamicDefineTool(async function ({
+export const lspHoverTool = TOOL_BUILDER.withData<LspToolData>().dynamicDefineTool(async function ({
   signal,
   transport,
   data,
@@ -50,3 +51,7 @@ export const toolkit = TOOL_BUILDER.withData<LspToolData>().dynamicDefineTool(as
       },
     }));
 });
+
+export const toolkit = {
+  tools: { "lsp-hover": lspHoverTool },
+} satisfies AgentToolkit;

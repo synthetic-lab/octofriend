@@ -15,7 +15,7 @@ const model = {
 };
 
 async function createRewriteTool(transport: MockTransport) {
-  const tool = await rewrite.toolkit({
+  const tool = await rewrite.rewriteTool({
     signal: new AbortController().signal,
     transport,
     model,

@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -131,7 +132,7 @@ export async function shutdownMcpClients(): Promise<void> {
   }
 }
 
-export const toolkit = TOOL_BUILDER.withData<McpToolData>()
+export const mcpTool = TOOL_BUILDER.withData<McpToolData>()
   .declare({
     name: "mcp",
     description: `
@@ -264,3 +265,7 @@ tools that can be called with specific arguments.
       },
     };
   });
+
+export const toolkit = {
+  tools: { mcp: mcpTool },
+} satisfies AgentToolkit;

@@ -174,8 +174,10 @@ describe("DockerTransport", () => {
       },
       data: {},
     };
-    expect(await toolkits.backgroundProcess.toolkit(context)).not.toBeNull();
-    expect(await toolkits.manageBackgroundProcess.toolkit(context)).not.toBeNull();
+    expect(await toolkits.backgroundProcess.backgroundProcessTool(context)).not.toBeNull();
+    expect(
+      await toolkits.manageBackgroundProcess.manageBackgroundProcessTool(context),
+    ).not.toBeNull();
     const background = unwrap(
       transport.backgroundShell({
         command: "printf hello",

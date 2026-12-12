@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { USER_ABORTED_ERROR_MESSAGE } from "../common.ts";
 import { TOOL_BUILDER } from "../tool-def.ts";
@@ -5,7 +6,7 @@ import { backgroundProcesses } from "../../background-process.ts";
 import { AbortError } from "../../transport.ts";
 import { ok, err } from "../../result.ts";
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const backgroundProcessTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "background-process",
     description: `
@@ -60,3 +61,7 @@ the purpose of the background process, like "dev-server" or "test-watcher"',
       });
     },
   }));
+
+export const toolkit = {
+  tools: { "background-process": backgroundProcessTool },
+} satisfies AgentToolkit;

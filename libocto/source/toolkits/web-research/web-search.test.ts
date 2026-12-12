@@ -23,13 +23,13 @@ function args(searchConfig: { url: string; key: string } | null) {
 
 describe("web tool search data", () => {
   it("disables both tools when resolved search configuration is null", async () => {
-    expect(await webSearch.toolkit(args(null))).toBeNull();
+    expect(await webSearch.webSearchTool(args(null))).toBeNull();
     expect(await webResearchTool(args(null))).toBeNull();
   });
 
   it("enables both tools from directly resolved search configuration", async () => {
     const searchConfig = { url: "https://search.example", key: "secret" };
-    expect(await webSearch.toolkit(args(searchConfig))).not.toBeNull();
+    expect(await webSearch.webSearchTool(args(searchConfig))).not.toBeNull();
     expect(await webResearchTool(args(searchConfig))).not.toBeNull();
   });
 });
@@ -38,7 +38,7 @@ describe("web-search tool", () => {
   it("returns an error with status and body for non-OK responses", async () => {
     const searchConfig = { url: "https://search.example", key: "secret" };
     const toolArgs = args(searchConfig);
-    const tool = await webSearch.toolkit(toolArgs);
+    const tool = await webSearch.webSearchTool(toolArgs);
     if (!tool) throw new Error("web-search tool did not load");
     await withMock(
       fetcher,
@@ -64,7 +64,7 @@ describe("web-search tool", () => {
   it("returns output content for OK responses", async () => {
     const searchConfig = { url: "https://search.example", key: "secret" };
     const toolArgs = args(searchConfig);
-    const tool = await webSearch.toolkit(toolArgs);
+    const tool = await webSearch.webSearchTool(toolArgs);
     if (!tool) throw new Error("web-search tool did not load");
     const entry = { url: "https://example.com", title: "Example", highlights: ["hello"] };
     await withMock(

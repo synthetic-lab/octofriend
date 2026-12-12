@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { fileTracker } from "../file-tracker.ts";
 import { attemptUntrackedRead, parseOriginalFile } from "../common.ts";
@@ -30,7 +31,7 @@ can't leave anything out by saying e.g. "[The rest of the file stays the same]"
   ParsedSchema,
 });
 
-export const toolkit = rewrite.withCustomIR({ fileMutateIR }).define(async () => ({
+export const rewriteTool = rewrite.withCustomIR({ fileMutateIR }).define(async () => ({
   async validate(signal, transport, toolCall) {
     return validate(signal, transport, toolCall.parsed.arguments);
   },
@@ -48,6 +49,10 @@ export const toolkit = rewrite.withCustomIR({ fileMutateIR }).define(async () =>
     return customIR.fileMutateIR({ content: "" });
   },
 }));
+
+export const toolkit = {
+  tools: { rewrite: rewriteTool },
+} satisfies AgentToolkit;
 
 async function validate(
   signal: AbortSignal,

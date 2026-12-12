@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { fileTracker } from "../file-tracker.ts";
 import { fileMutateIR } from "../file-ir.ts";
@@ -14,7 +15,7 @@ const create = TOOL_BUILDER.withData<{}>().declare({
   ArgumentsSchema,
 });
 
-export const toolkit = create.withCustomIR({ fileMutateIR }).define(async () => ({
+export const createTool = create.withCustomIR({ fileMutateIR }).define(async () => ({
   async validate(signal, transport, toolCall) {
     return fileTracker.assertCanCreate(transport, signal, toolCall.parsed.arguments.filePath);
   },
@@ -27,3 +28,7 @@ export const toolkit = create.withCustomIR({ fileMutateIR }).define(async () => 
     return customIR.fileMutateIR({ content: "" });
   },
 }));
+
+export const toolkit = {
+  tools: { create: createTool },
+} satisfies AgentToolkit;

@@ -1,3 +1,4 @@
+import type { AgentToolkit } from "../../llm-ir.ts";
 import { quote } from "shell-quote";
 import { t } from "structural";
 import { USER_ABORTED_ERROR_MESSAGE } from "../common.ts";
@@ -5,7 +6,7 @@ import { TOOL_BUILDER } from "../tool-def.ts";
 import { AbortError, CommandFailedError } from "../../transport.ts";
 import { ok, err } from "../../result.ts";
 
-export const toolkit = TOOL_BUILDER.withData<{}>()
+export const grepTool = TOOL_BUILDER.withData<{}>()
   .declare({
     name: "grep",
     description:
@@ -87,3 +88,7 @@ export const toolkit = TOOL_BUILDER.withData<{}>()
       });
     },
   }));
+
+export const toolkit = {
+  tools: { grep: grepTool },
+} satisfies AgentToolkit;
