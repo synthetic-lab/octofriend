@@ -8,8 +8,8 @@ export const gitStatusTool = TOOL_BUILDER.withData<{}>()
     name: "git-status",
     description: `
 Show the current branch and changed files in Git porcelain format. The first column shows
-staged changes, the second shows unstaged changes, and ?? marks untracked files. Path filters are
-relative to the repository root. Use git-diff to inspect tracked changes.
+staged changes, the second shows unstaged changes, and ?? marks untracked files.
+Use git-diff-staged for staged changes and git-diff-working-tree for unstaged changes.
 `.trim(),
     ArgumentsSchema: t.subtype({ pathFilters: gitPaths }),
   })
