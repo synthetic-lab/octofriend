@@ -513,6 +513,36 @@ it("starts a new session for a root edit after a concurrent writer extends the o
   expect(loadSession(editedSessionId)?.history).toEqual(edited);
 });
 
+it("branches from a message with more than a thousand saved descendants", () => {
+  const session = createSession("/test/long-edit", LOCAL_CLI_ARGS);
+  const [, history] = updateActiveHistoryPath({
+    session,
+    history: [],
+    firstDiscardedIndex: 0,
+    itemsToInsert: [
+      userMessage("Original"),
+      ...Array.from(
+        { length: 1200 },
+        (): HistoryItem => ({ type: "notification", content: "Later" }),
+      ),
+    ],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const originalSessionId = session.metadata.sessionId!;
+  const [editedSession, edited] = updateActiveHistoryPath({
+    session,
+    history,
+    firstDiscardedIndex: 0,
+    itemsToInsert: [userMessage("Edited")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const sessionId = expectExists(editedSession.metadata.sessionId);
+  expect(sessionId).not.toBe(originalSessionId);
+  expect(edited).toHaveLength(1);
+  expect(loadSession(originalSessionId)?.history).toEqual(history);
+  expect(loadSession(sessionId)?.history).toEqual(edited);
+});
+
 describe("model identifiers", () => {
   it("persists the serialized model on history nodes", () => {
     const session = createSession("/test/model-json", LOCAL_CLI_ARGS);

@@ -18,7 +18,7 @@ import {
 } from "./schema/session-history-schema.ts";
 import { deserializeLlmIr, serializeLlmIr } from "./llm-ir-json.ts";
 import { NO_MODEL_RECORDED } from "./model-json.ts";
-import { err, ok, type Result } from "libocto";
+import { err, ok, type Result, type UserMessage } from "libocto";
 import { excerpt } from "../str.ts";
 
 export type TransportKind = "local" | "docker-connect" | "docker-run";
@@ -41,6 +41,12 @@ export type HistoryNode = HistoryItem & {
   nodeId: number;
   modelJson: string | null;
 };
+
+export type UserMessageNode = Extract<HistoryNode, { type: "llm-ir" }> & {
+  ir: UserMessage;
+};
+
+export const MISSING_EDIT_TARGET = "The message is no longer in this conversation.";
 
 export type SessionMetadata = {
   sessionId: string | null;
