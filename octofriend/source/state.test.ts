@@ -28,6 +28,7 @@ import {
   err,
   meaningfulTailIR,
   ok,
+  unwrap,
   type Agent,
   type AssistantMessage,
   type LoweredIR,
@@ -380,7 +381,7 @@ async function bootSession(queue: ProtocolQueueItem[]) {
     },
   );
   await waitFor(currentLive);
-  return { session, protocolCalls: calls };
+  return { session, protocolCalls: calls, transport };
 }
 
 async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) {
@@ -633,6 +634,88 @@ describe("runnable session hydration", () => {
   });
 });
 
+describe("Git tools", () => {
+  it.each(["root", "explore"])(
+    "%s reads staged, unstaged, and committed changes without a permission prompt",
+    async agent => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "octo-git-"));
+      tempDirs.push(cwd);
+      const task = "Review the latest commit and uncommitted work";
+      const delegate: OctoToolCall = {
+        type: "tool-call",
+        name: "explore",
+        toolCallId: "delegate",
+        original: { task },
+        parsed: { task },
+      };
+      const revisions = { base: "HEAD^", head: "HEAD" };
+      const calls: OctoAssistant["toolCalls"] = [
+        {
+          type: "tool-call",
+          name: "git-diff-staged",
+          toolCallId: "staged",
+          original: {},
+          parsed: {},
+        },
+        {
+          type: "tool-call",
+          name: "git-diff-working-tree",
+          toolCallId: "unstaged",
+          original: {},
+          parsed: {},
+        },
+        {
+          type: "tool-call",
+          name: "git-diff-revisions",
+          toolCallId: "revisions",
+          original: revisions,
+          parsed: revisions,
+        },
+      ];
+      const review = () => okResult(assistantMessage({ toolCalls: calls }));
+      const { transport, protocolCalls } = await bootSession(
+        agent === "root"
+          ? [review, plain("Done")]
+          : [
+              () => okResult(assistantMessage({ toolCalls: [delegate] })),
+              review,
+              plain("Reviewed the changes"),
+              plain("Done"),
+            ],
+      );
+      transport.cwd = cwd;
+      const signal = AbortSignal.timeout(10_000);
+      unwrap(await transport.shell(signal, "git init --quiet", 5000));
+      const file = path.join(cwd, "notes.txt");
+      for (const version of ["initial", "committed"]) {
+        await fs.writeFile(file, `${version} line\n`);
+        unwrap(await transport.shell(signal, "git add notes.txt", 5000));
+        unwrap(
+          await transport.shell(
+            signal,
+            `git -c user.name=Octo -c user.email=octo@example.com -c core.hooksPath=/dev/null commit --no-gpg-sign -m ${version}`,
+            5000,
+          ),
+        );
+      }
+      await fs.writeFile(file, "staged line\n");
+      unwrap(await transport.shell(signal, "git add notes.txt", 5000));
+      await fs.writeFile(file, "working line\n");
+      await fs.writeFile(path.join(cwd, "new.txt"), "untracked\n");
+
+      await waitForNextTurn(() => respond(task));
+      const outputs = protocolCalls[agent === "root" ? 1 : 2].irs.filter(
+        ir => ir.role === "tool-output",
+      );
+      expect(outputs.map(ir => ir.content)).toEqual([
+        [{ type: "text", content: expect.stringContaining("-committed line\n+staged line") }],
+        [{ type: "text", content: expect.stringContaining("-staged line\n+working line") }],
+        [{ type: "text", content: expect.stringContaining("-initial line\n+committed line") }],
+      ]);
+    },
+  );
+});
+
 describe("explore subagent", () => {
   it("auto-allows exploration and persists child progress in one trajectory row", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "octo-explore-test-"));
@@ -681,6 +764,9 @@ describe("explore subagent", () => {
       await waitFor(() => protocolCalls.length === 3 && useAppStore.getState().byteCount > 0);
       expect(protocolCalls[0].tools).toContain("explore");
       expect(protocolCalls[1].tools.sort()).toEqual([
+        "git-diff-revisions",
+        "git-diff-staged",
+        "git-diff-working-tree",
         "glob",
         "grep",
         "list",
