@@ -6,7 +6,6 @@ import {
   historyItems,
   launches,
   llmIrs,
-  localLaunches,
   notifications,
   sessions,
   treeNodes,
@@ -50,6 +49,16 @@ function userMessage(content: string): HistoryItem {
       content: [{ type: "text", content }],
     },
   };
+}
+
+function treeIdForNode(node: HistoryNode) {
+  return expectExists(
+    db()
+      .select({ treeId: treeNodes.treeId })
+      .from(treeNodes)
+      .where(eq(treeNodes.id, node.nodeId))
+      .get(),
+  ).treeId;
 }
 
 function countRows() {
@@ -164,43 +173,77 @@ describe("deleteSession", () => {
     expect(remaining.some(json => json.includes("Keep me"))).toBe(true);
     expect(remaining.some(json => json.includes("Drop me"))).toBe(false);
   });
+
+  it("protects a shared tree until its last session is deleted", () => {
+    const original = createSession("/test/shared-tree", LOCAL_CLI_ARGS);
+    const history = updateActiveHistoryPath({
+      session: original,
+      history: [],
+      firstDiscardedIndex: 0,
+      itemsToInsert: [userMessage("Shared"), userMessage("Original only")],
+      modelJson: TEST_MODEL_JSON,
+    });
+    const treeId = treeIdForNode(history[0]);
+    const branchId = crypto.randomUUID();
+    db()
+      .insert(sessions)
+      .values({
+        sessionUuid: branchId,
+        endpointNodeId: history[0].nodeId,
+      })
+      .run();
+
+    expect(deleteSession(expectExists(original.metadata.sessionId))).toBe(true);
+    expect(() => db().delete(trees).where(eq(trees.id, treeId)).run()).toThrow(
+      "FOREIGN KEY constraint failed",
+    );
+    expect(loadSession(branchId)?.history).toEqual([history[0]]);
+    expect(deleteSession(branchId)).toBe(true);
+    expect(db().select().from(trees).where(eq(trees.id, treeId)).get()).toBeUndefined();
+  });
 });
 
-it("rewinds the selected endpoint when its ancestor is deleted", () => {
-  const sessionId = crypto.randomUUID();
-  const tree = db().insert(trees).values({ cwd: "/test/legacy-head" }).returning().get();
-  db().insert(sessions).values({ name: sessionId, treeId: tree.id }).run();
-  const local = db().insert(localLaunches).values({ unchained: false }).returning().get();
-  const launch = db().insert(launches).values({ localLaunchId: local.id }).returning().get();
-  const append = (parentId: number | null) =>
-    db().transaction(tx => {
-      const payload = tx.insert(notifications).values({ content: "Legacy item" }).returning().get();
-      const item = tx
-        .insert(historyItems)
-        .values({ notificationId: payload.id, modelJson: TEST_MODEL_JSON })
-        .returning()
-        .get();
-      return tx
-        .insert(treeNodes)
-        .values({
-          treeId: tree.id,
-          launchId: launch.id,
-          historyItemId: item.id,
-          isLeaf: true,
-          parentId,
-        })
-        .returning({ id: treeNodes.id })
-        .get().id;
-    });
+it("keeps both branches after an edit and rewind until the session is deleted", () => {
+  const session = createSession("/test/protected-branches", LOCAL_CLI_ARGS);
+  const original = updateActiveHistoryPath({
+    session,
+    history: [],
+    firstDiscardedIndex: 0,
+    itemsToInsert: [userMessage("Root"), userMessage("Original")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const edited = updateActiveHistoryPath({
+    session,
+    history: original,
+    firstDiscardedIndex: 1,
+    itemsToInsert: [userMessage("Edited")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const sessionId = expectExists(session.metadata.sessionId);
+  const treeId = treeIdForNode(original[0]);
+  const nodes = () =>
+    db()
+      .select({ id: treeNodes.id })
+      .from(treeNodes)
+      .where(eq(treeNodes.treeId, treeId))
+      .orderBy(treeNodes.id)
+      .all();
 
-  const root = append(null);
-  const child = append(root);
-  const leaf = append(child);
-  db().update(sessions).set({ endpointNodeId: leaf }).where(eq(sessions.name, sessionId)).run();
-  append(root);
-  expect(loadSession(sessionId)?.history.map(node => node.nodeId)).toEqual([root, child, leaf]);
-  db().delete(treeNodes).where(eq(treeNodes.id, child)).run();
-  expect(loadSession(sessionId)?.history.map(node => node.nodeId)).toEqual([root]);
+  expect(loadSession(sessionId)?.history).toEqual(edited);
+  rewindActiveHistoryPath({
+    session,
+    history: edited,
+    firstDiscardedIndex: 1,
+  });
+  expect(loadSession(sessionId)?.history).toEqual([original[0]]);
+  expect(nodes()).toEqual([
+    { id: original[0].nodeId },
+    { id: original[1].nodeId },
+    { id: edited[1].nodeId },
+  ]);
+
+  expect(deleteSession(sessionId)).toBe(true);
+  expect(nodes()).toEqual([]);
 });
 
 it("resumes the last tab to write and keeps both branches", () => {
@@ -249,7 +292,7 @@ it("resumes the last tab to write and keeps both branches", () => {
   const nodes = db()
     .select({ id: treeNodes.id, parentId: treeNodes.parentId })
     .from(treeNodes)
-    .where(eq(treeNodes.treeId, expectExists(tabA.treeId)))
+    .where(eq(treeNodes.treeId, treeIdForNode(original[0])))
     .orderBy(treeNodes.id)
     .all();
   expect(nodes).toEqual([
@@ -278,8 +321,7 @@ it("rewinds one session independently when two sessions share an endpoint", () =
   db()
     .insert(sessions)
     .values({
-      name: branchId,
-      treeId: expectExists(original.treeId),
+      sessionUuid: branchId,
       endpointNodeId: history[1].nodeId,
     })
     .run();
@@ -319,7 +361,6 @@ it("starts a new session for a root replacement and retains the original branch"
     modelJson: TEST_MODEL_JSON,
   });
   const originalSessionId = session.metadata.sessionId!;
-  const originalTreeId = session.treeId;
   const edited = updateActiveHistoryPath({
     session,
     history: original,
@@ -332,18 +373,7 @@ it("starts a new session for a root replacement and retains the original branch"
   expect(editedSessionId).not.toBe(originalSessionId);
   expect(loadSession(originalSessionId)?.history).toEqual(original);
   expect(loadSession(editedSessionId)?.history).toEqual(edited);
-  expect(
-    db()
-      .select({ id: treeNodes.id, parentId: treeNodes.parentId, treeId: treeNodes.treeId })
-      .from(treeNodes)
-      .all(),
-  ).toEqual(
-    expect.arrayContaining([
-      { id: original[0].nodeId, parentId: null, treeId: originalTreeId },
-      { id: original[1].nodeId, parentId: original[0].nodeId, treeId: originalTreeId },
-      { id: edited[0].nodeId, parentId: null, treeId: session.treeId },
-    ]),
-  );
+  expect(treeIdForNode(edited[0])).not.toBe(treeIdForNode(original[0]));
 });
 
 it("reloads a pure partial rewind without deleting the old leaf or changing sessions", async () => {
@@ -387,7 +417,7 @@ it("lazily creates a new session after a full root rewind and another message", 
   const rewound = rewindActiveHistoryPath({ session, history: original, firstDiscardedIndex: 0 });
 
   expect(rewound).toEqual([]);
-  expect(session).toMatchObject({ metadata: { sessionId: null }, treeId: null, launchId: null });
+  expect(session).toMatchObject({ metadata: { sessionId: null }, launchId: null });
   expect(loadSession(originalSessionId)?.history).toEqual(original);
 
   const next = updateActiveHistoryPath({
@@ -415,7 +445,6 @@ it("keeps the original live session intact when a root replacement fails", () =>
   });
   const originalSessionId = session.metadata.sessionId!;
   const originalMetadata = session.metadata;
-  const originalTreeId = session.treeId;
   const originalLaunchId = session.launchId;
   const rootEdit = {
     session,
@@ -434,7 +463,6 @@ it("keeps the original live session intact when a root replacement fails", () =>
   }
 
   expect(session.metadata).toEqual(originalMetadata);
-  expect(session.treeId).toBe(originalTreeId);
   expect(session.launchId).toBe(originalLaunchId);
   expect(loadSession(originalSessionId)?.history).toEqual(original);
 

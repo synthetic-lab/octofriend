@@ -3,7 +3,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import {
   inputFieldAvailable,
   useAppStore,
@@ -12,6 +12,7 @@ import {
 } from "./state.ts";
 import type { Config } from "./config.ts";
 import { db } from "./db/db.ts";
+import { expectExists } from "./db/query.ts";
 import type { HistoryItem, HistoryNode } from "./session-history/index.ts";
 import {
   createSession,
@@ -27,7 +28,6 @@ import {
   llmIrs,
   sessions,
   treeNodes,
-  trees,
 } from "./session-history/schema/session-history-schema.ts";
 import {
   answeredToolCallId,
@@ -165,12 +165,19 @@ function historyRoles(): string[] {
     .history.map(node => (node.type === "llm-ir" ? node.ir.role : node.type));
 }
 
+function sessionTreeId(sessionId: string) {
+  return db()
+    .select({ treeId: treeNodes.treeId })
+    .from(sessions)
+    .innerJoin(treeNodes, eq(treeNodes.id, sessions.endpointNodeId))
+    .where(eq(sessions.sessionUuid, sessionId));
+}
+
 function dbNodeCount(sessionId: string): number {
   return db()
     .select({ id: treeNodes.id })
     .from(treeNodes)
-    .innerJoin(sessions, eq(sessions.treeId, treeNodes.treeId))
-    .where(eq(sessions.name, sessionId))
+    .where(eq(treeNodes.treeId, sessionTreeId(sessionId)))
     .all().length;
 }
 
@@ -180,8 +187,7 @@ function dbLlmIrCount(sessionId: string, marker: string): number {
     .from(llmIrs)
     .innerJoin(historyItems, eq(historyItems.llmIrId, llmIrs.id))
     .innerJoin(treeNodes, eq(treeNodes.historyItemId, historyItems.id))
-    .innerJoin(sessions, eq(sessions.treeId, treeNodes.treeId))
-    .where(eq(sessions.name, sessionId))
+    .where(eq(treeNodes.treeId, sessionTreeId(sessionId)))
     .all()
     .filter(row => row.json.includes(marker)).length;
 }
@@ -1106,18 +1112,12 @@ describe("error-mode mirrors", () => {
     expect(useAppStore.getState().inputResetNonce).toBeGreaterThan(nonceBeforeRewind);
   });
 
-  it("degrades to the lost mode when the session's tree disappears", async () => {
+  it("degrades to the lost mode when the session is deleted before the next turn", async () => {
     const { session } = await bootSession([plain("first")]);
     await waitForNextTurn(() => respond("hi"));
     const sessionId = session.metadata.sessionId!;
 
-    const { treeId } = db()
-      .select({ treeId: sessions.treeId })
-      .from(sessions)
-      .where(eq(sessions.name, sessionId))
-      .get()!;
-    db().delete(treeNodes).where(eq(treeNodes.treeId, treeId)).run();
-    db().delete(trees).where(eq(trees.id, treeId)).run();
+    expect(deleteSession(sessionId)).toBe(true);
 
     await respond("again");
     const lost = await waitFor(() => {
@@ -1158,7 +1158,16 @@ describe("history persistence (BUGS.md #8, #12)", () => {
     // updates: splitting one commit across multiple transactions must fail this test.
     const transactions = spyOn(database, "transaction").mockImplementation((callback, options) => {
       const result = transaction(callback, options);
-      const loaded = loadSession(session.metadata.sessionId!);
+      const sessionId =
+        session.metadata.sessionId ??
+        expectExists(
+          database
+            .select({ uuid: sessions.sessionUuid })
+            .from(sessions)
+            .orderBy(desc(sessions.id))
+            .get(),
+        ).uuid;
+      const loaded = loadSession(sessionId);
       if (loaded == null) throw new Error("Committed session could not be reloaded");
       committedHistories.push(loaded.history);
       return result;
