@@ -89,7 +89,7 @@ describe("deleteSession", () => {
 
   it("reports a deleted session before inserting more history", () => {
     const session = createSession("/test/stale-session", LOCAL_CLI_ARGS);
-    const history = updateActiveHistoryPath({
+    const [, history] = updateActiveHistoryPath({
       session,
       history: [],
       firstDiscardedIndex: 0,
@@ -175,9 +175,8 @@ describe("deleteSession", () => {
   });
 
   it("protects a shared tree until its last session is deleted", () => {
-    const original = createSession("/test/shared-tree", LOCAL_CLI_ARGS);
-    const history = updateActiveHistoryPath({
-      session: original,
+    const [original, history] = updateActiveHistoryPath({
+      session: createSession("/test/shared-tree", LOCAL_CLI_ARGS),
       history: [],
       firstDiscardedIndex: 0,
       itemsToInsert: [userMessage("Shared"), userMessage("Original only")],
@@ -204,15 +203,14 @@ describe("deleteSession", () => {
 });
 
 it("keeps both branches after an edit and rewind until the session is deleted", () => {
-  const session = createSession("/test/protected-branches", LOCAL_CLI_ARGS);
-  const original = updateActiveHistoryPath({
-    session,
+  const [session, original] = updateActiveHistoryPath({
+    session: createSession("/test/protected-branches", LOCAL_CLI_ARGS),
     history: [],
     firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Root"), userMessage("Original")],
     modelJson: TEST_MODEL_JSON,
   });
-  const edited = updateActiveHistoryPath({
+  const [editedSession, edited] = updateActiveHistoryPath({
     session,
     history: original,
     firstDiscardedIndex: 1,
@@ -231,7 +229,7 @@ it("keeps both branches after an edit and rewind until the session is deleted", 
 
   expect(loadSession(sessionId)?.history).toEqual(edited);
   rewindActiveHistoryPath({
-    session,
+    session: editedSession,
     history: edited,
     firstDiscardedIndex: 1,
   });
@@ -261,28 +259,28 @@ it("resumes the last tab to write and keeps both branches", () => {
       modelJson: TEST_MODEL_JSON,
     });
   const tabA = createSession(cwd, LOCAL_CLI_ARGS);
-  const original = append(tabA, [], [userMessage("First"), userMessage("Second")]);
+  const [, original] = append(tabA, [], [userMessage("First"), userMessage("Second")]);
   const sessionId = expectExists(tabA.metadata.sessionId);
   const tabB = expectExists(loadSession(sessionId));
 
-  const prefix = rewindActiveHistoryPath({
+  const [, prefix] = rewindActiveHistoryPath({
     session: tabA,
     history: original,
     firstDiscardedIndex: 1,
   });
-  const unchanged = rewindActiveHistoryPath({
+  const [, unchanged] = rewindActiveHistoryPath({
     session: tabB.session,
     history: tabB.history,
     firstDiscardedIndex: tabB.history.length,
   });
   expect(unchanged).toEqual(tabB.history);
   expect(loadSession(sessionId)?.history).toEqual(prefix);
-  const continued = append(tabB.session, tabB.history, [userMessage("From B")]);
+  const [, continued] = append(tabB.session, tabB.history, [userMessage("From B")]);
   expect(loadSession(sessionId)?.history).toEqual(continued);
-  const edited = append(tabA, prefix, [userMessage("From A")]);
+  const [, edited] = append(tabA, prefix, [userMessage("From A")]);
   expect(loadSession(sessionId)?.history).toEqual(edited);
 
-  const rewound = rewindActiveHistoryPath({
+  const [, rewound] = rewindActiveHistoryPath({
     session: tabB.session,
     history: continued,
     firstDiscardedIndex: original.length,
@@ -310,7 +308,7 @@ it("rewinds one session independently when two sessions share an endpoint", () =
   using now = spyOn(Date, "now").mockReturnValue(1000);
   const cwd = "/test/shared-endpoint";
   const original = createSession(cwd, LOCAL_CLI_ARGS);
-  const history = updateActiveHistoryPath({
+  const [, history] = updateActiveHistoryPath({
     session: original,
     history: [],
     firstDiscardedIndex: 0,
@@ -353,7 +351,7 @@ it("rewinds one session independently when two sessions share an endpoint", () =
 
 it("starts a new session for a root replacement and retains the original branch", () => {
   const session = createSession("/test/branched-edit", LOCAL_CLI_ARGS);
-  const original = updateActiveHistoryPath({
+  const [, original] = updateActiveHistoryPath({
     session,
     history: [],
     firstDiscardedIndex: 0,
@@ -361,7 +359,7 @@ it("starts a new session for a root replacement and retains the original branch"
     modelJson: TEST_MODEL_JSON,
   });
   const originalSessionId = session.metadata.sessionId!;
-  const edited = updateActiveHistoryPath({
+  const [editedSession, edited] = updateActiveHistoryPath({
     session,
     history: original,
     firstDiscardedIndex: 0,
@@ -369,7 +367,8 @@ it("starts a new session for a root replacement and retains the original branch"
     modelJson: TEST_MODEL_JSON,
   });
 
-  const editedSessionId = session.metadata.sessionId!;
+  const editedSessionId = expectExists(editedSession.metadata.sessionId);
+  expect(session.metadata.sessionId).toBe(originalSessionId);
   expect(editedSessionId).not.toBe(originalSessionId);
   expect(loadSession(originalSessionId)?.history).toEqual(original);
   expect(loadSession(editedSessionId)?.history).toEqual(edited);
@@ -378,7 +377,7 @@ it("starts a new session for a root replacement and retains the original branch"
 
 it("reloads a pure partial rewind without deleting the old leaf or changing sessions", async () => {
   const session = createSession("/test/branched-rewind", LOCAL_CLI_ARGS);
-  const original = updateActiveHistoryPath({
+  const [, original] = updateActiveHistoryPath({
     session,
     history: [],
     firstDiscardedIndex: 0,
@@ -388,14 +387,14 @@ it("reloads a pure partial rewind without deleting the old leaf or changing sess
   const sessionId = session.metadata.sessionId!;
   const resumed = expectExists(loadSession(sessionId));
   const launchCount = await db().$count(launches);
-  const rewound = rewindActiveHistoryPath({
+  const [retainedSession, rewound] = rewindActiveHistoryPath({
     session: resumed.session,
     history: resumed.history,
     firstDiscardedIndex: 1,
   });
 
   expect(rewound).toEqual(original.slice(0, 1));
-  expect(resumed.session.metadata.sessionId).toBe(sessionId);
+  expect(retainedSession).toBe(resumed.session);
   expect(loadSession(sessionId)?.history).toEqual(rewound);
   expect(await db().$count(launches)).toBe(launchCount);
   expect(db().select({ id: treeNodes.id }).from(treeNodes).all()).toContainEqual({
@@ -405,7 +404,7 @@ it("reloads a pure partial rewind without deleting the old leaf or changing sess
 
 it("lazily creates a new session after a full root rewind and another message", () => {
   const session = createSession("/test/full-rewind", LOCAL_CLI_ARGS);
-  const original = updateActiveHistoryPath({
+  const [, original] = updateActiveHistoryPath({
     session,
     history: [],
     firstDiscardedIndex: 0,
@@ -414,21 +413,29 @@ it("lazily creates a new session after a full root rewind and another message", 
   });
   const originalSessionId = session.metadata.sessionId!;
 
-  const rewound = rewindActiveHistoryPath({ session, history: original, firstDiscardedIndex: 0 });
+  const [nextSession, rewound] = rewindActiveHistoryPath({
+    session,
+    history: original,
+    firstDiscardedIndex: 0,
+  });
 
   expect(rewound).toEqual([]);
-  expect(session).toMatchObject({ metadata: { sessionId: null }, launchId: null });
+  expect(session.metadata.sessionId).toBe(originalSessionId);
+  expect(nextSession).toMatchObject({
+    metadata: { sessionId: null },
+    launchId: null,
+  });
   expect(loadSession(originalSessionId)?.history).toEqual(original);
 
-  const next = updateActiveHistoryPath({
-    session,
+  const [savedSession, next] = updateActiveHistoryPath({
+    session: nextSession,
     history: rewound,
     firstDiscardedIndex: 0,
     itemsToInsert: [userMessage("Next")],
     modelJson: TEST_MODEL_JSON,
   });
 
-  const nextSessionId = session.metadata.sessionId!;
+  const nextSessionId = expectExists(savedSession.metadata.sessionId);
   expect(nextSessionId).not.toBe(originalSessionId);
   expect(loadSession(originalSessionId)?.history).toEqual(original);
   expect(loadSession(nextSessionId)?.history).toEqual(next);
@@ -436,7 +443,7 @@ it("lazily creates a new session after a full root rewind and another message", 
 
 it("keeps the original live session intact when a root replacement fails", () => {
   const session = createSession("/test/root-edit-failure", LOCAL_CLI_ARGS);
-  const original = updateActiveHistoryPath({
+  const [, original] = updateActiveHistoryPath({
     session,
     history: [],
     firstDiscardedIndex: 0,
@@ -466,15 +473,16 @@ it("keeps the original live session intact when a root replacement fails", () =>
   expect(session.launchId).toBe(originalLaunchId);
   expect(loadSession(originalSessionId)?.history).toEqual(original);
 
-  const edited = updateActiveHistoryPath(rootEdit);
-  expect(session.metadata.sessionId).not.toBe(originalSessionId);
+  const [editedSession, edited] = updateActiveHistoryPath(rootEdit);
+  const editedSessionId = expectExists(editedSession.metadata.sessionId);
+  expect(editedSessionId).not.toBe(originalSessionId);
   expect(loadSession(originalSessionId)?.history).toEqual(original);
-  expect(loadSession(session.metadata.sessionId!)?.history).toEqual(edited);
+  expect(loadSession(editedSessionId)?.history).toEqual(edited);
 });
 
 it("starts a new session for a root edit after a concurrent writer extends the original", () => {
   const session = createSession("/test/concurrent-root-edit", LOCAL_CLI_ARGS);
-  const original = updateActiveHistoryPath({
+  const [, original] = updateActiveHistoryPath({
     session,
     history: [],
     firstDiscardedIndex: 0,
@@ -483,7 +491,7 @@ it("starts a new session for a root edit after a concurrent writer extends the o
   });
   const originalSessionId = session.metadata.sessionId!;
   const other = loadSession(originalSessionId)!;
-  const otherHistory = updateActiveHistoryPath({
+  const [, otherHistory] = updateActiveHistoryPath({
     session: other.session,
     history: other.history,
     firstDiscardedIndex: other.history.length,
@@ -491,7 +499,7 @@ it("starts a new session for a root edit after a concurrent writer extends the o
     modelJson: TEST_MODEL_JSON,
   });
 
-  const edited = updateActiveHistoryPath({
+  const [editedSession, edited] = updateActiveHistoryPath({
     session,
     history: original,
     firstDiscardedIndex: 0,
@@ -499,9 +507,10 @@ it("starts a new session for a root edit after a concurrent writer extends the o
     modelJson: TEST_MODEL_JSON,
   });
 
-  expect(session.metadata.sessionId).not.toBe(originalSessionId);
+  const editedSessionId = expectExists(editedSession.metadata.sessionId);
+  expect(editedSessionId).not.toBe(originalSessionId);
   expect(loadSession(originalSessionId)?.history).toEqual(otherHistory);
-  expect(loadSession(session.metadata.sessionId!)?.history).toEqual(edited);
+  expect(loadSession(editedSessionId)?.history).toEqual(edited);
 });
 
 describe("model identifiers", () => {
@@ -527,7 +536,7 @@ describe("model identifiers", () => {
     const session = createSession("/test/model-switch", LOCAL_CLI_ARGS);
     const smartModelJson = serializeModelJson(testModel("smart-model"));
     const fastModelJson = serializeModelJson(testModel("fast-model"));
-    const first = updateActiveHistoryPath({
+    const [, first] = updateActiveHistoryPath({
       session,
       history: [],
       firstDiscardedIndex: 0,

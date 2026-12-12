@@ -7,6 +7,7 @@ import { desc, eq } from "drizzle-orm";
 import {
   inputFieldAvailable,
   useAppStore,
+  type LiveSessionMode,
   type PermissionUiState,
   type SessionMode,
 } from "./state.ts";
@@ -284,7 +285,7 @@ function makeProtocol(queue: ProtocolQueueItem[]) {
 
 /* Store-driving helpers. */
 
-function currentLive(): Extract<SessionMode, { mode: "live" }> | null {
+function currentLive(): LiveSessionMode | null {
   const mode = useAppStore.getState().sessionMode;
   return mode.mode === "live" ? mode : null;
 }
@@ -400,9 +401,8 @@ async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) 
   if (!hasHistoryItems(items)) throw new Error("Expected saved history for hydration");
   const transport = new LocalTransport();
   const { protocol, calls } = makeProtocol(queue);
-  const session = createSession(process.cwd(), { kind: "local" });
-  const nodes = updateActiveHistoryPath({
-    session,
+  const [session, nodes] = updateActiveHistoryPath({
+    session: createSession(process.cwd(), { kind: "local" }),
     history: [],
     firstDiscardedIndex: 0,
     itemsToInsert: items,
@@ -1316,7 +1316,9 @@ describe("history persistence (BUGS.md #8, #12)", () => {
 
     expect(useAppStore.getState().query).toBe("hi");
     expect(useAppStore.getState().inflightResponse).toBeNull();
-    expect(session.metadata.sessionId).toBeNull();
+    expect(session.metadata.sessionId).toBe(originalSessionId);
+    const rewoundSession = expectExists(currentLive()).session;
+    expect(rewoundSession.metadata.sessionId).toBeNull();
     expect(dbLlmIrCount(originalSessionId, "reasoning-stream-marker")).toBe(0);
     expect(dbLlmIrCount(originalSessionId, "unreached-full-answer")).toBe(0);
     expect(dbNodeCount(originalSessionId)).toBe(4);
@@ -1329,7 +1331,7 @@ describe("history persistence (BUGS.md #8, #12)", () => {
       "assistant",
       "request-snapshot-end",
     ]);
-    const newSessionId = session.metadata.sessionId!;
+    const newSessionId = expectExists(rewoundSession.metadata.sessionId);
     expect(newSessionId).not.toBe(originalSessionId);
     expect(dbNodeCount(originalSessionId)).toBe(4);
     expect(dbNodeCount(newSessionId)).toBe(4);
