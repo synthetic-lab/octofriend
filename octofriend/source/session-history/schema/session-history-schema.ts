@@ -14,26 +14,37 @@ export const trees = sqliteTable(
   "trees",
   {
     id: integer().primaryKey({ autoIncrement: true }),
-    name: text().notNull().unique(),
     cwd: text().notNull(),
-    updatedAt: integer()
-      .notNull()
-      .$onUpdate(() => Date.now()),
   },
-  table => [index("trees_cwd_updated_at_idx").on(table.cwd, sql`${table.updatedAt} DESC`)],
+  table => [index("trees_cwd_idx").on(table.cwd)],
 );
 
 export const previews = sqliteTable("previews", {
   sessionId: text()
     .notNull()
     .primaryKey()
-    .references(() => trees.name, { onDelete: "cascade" }),
+    .references(() => sessions.sessionUuid, { onDelete: "cascade" }),
   preview: text(),
   previewType: text({ enum: ["latest-user-message"] }).notNull(),
   updatedAt: integer()
     .notNull()
     .$onUpdate(() => Date.now()),
 });
+
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    sessionUuid: text().notNull().unique(),
+    endpointNodeId: integer()
+      .notNull()
+      .references(() => treeNodes.id, { onDelete: "restrict" }),
+    updatedAt: integer()
+      .notNull()
+      .$onUpdate(() => Date.now()),
+  },
+  table => [index("sessions_endpoint_node_id_idx").on(table.endpointNodeId)],
+);
 
 export const localLaunches = sqliteTable("local_launches", {
   id: integer().primaryKey({ autoIncrement: true }),
@@ -171,15 +182,22 @@ export const treeNodes = sqliteTable(
   ],
 );
 
-export const treesRelations = relations(trees, ({ many, one }) => ({
+export const treesRelations = relations(trees, ({ many }) => ({
   nodes: many(treeNodes),
-  preview: one(previews),
 }));
 
 export const previewsRelations = relations(previews, ({ one }) => ({
-  tree: one(trees, {
+  session: one(sessions, {
     fields: [previews.sessionId],
-    references: [trees.name],
+    references: [sessions.sessionUuid],
+  }),
+}));
+
+export const sessionsRelations = relations(sessions, ({ one }) => ({
+  preview: one(previews),
+  endpoint: one(treeNodes, {
+    fields: [sessions.endpointNodeId],
+    references: [treeNodes.id],
   }),
 }));
 

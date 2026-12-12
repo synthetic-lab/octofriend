@@ -25,12 +25,14 @@ import {
 } from "libocto";
 import {
   createSession,
-  deleteHistoryNodes,
+  hasHistoryItems,
   HistoryNode,
-  insertHistoryItems,
   overwriteLlmIrNode,
-  latestModelJson,
+  endpointModelJson,
   HistoryItem,
+  type NonEmptyHistoryItems,
+  rewindActiveHistoryPath,
+  updateActiveHistoryPath,
   Session,
   SessionNotFoundError,
 } from "./session-history/index.ts";
@@ -93,17 +95,19 @@ type SessionControls = {
   newSession: (cwd: string, cliArgs: ParsedCliArgs, env: BootEnv) => Promise<Session>;
 };
 
+export type LiveSessionMode = {
+  mode: "live";
+  config: Config;
+  transport: Transport;
+  session: Session;
+  trajectory: LiveTrajectory;
+  liveMode: LiveMirror;
+  control: SessionControls & { updateConfig: (config: Config) => void };
+};
+
 export type SessionMode =
   | { mode: "booting"; control: SessionControls }
-  | {
-      mode: "live";
-      config: Config;
-      transport: Transport;
-      session: Session;
-      trajectory: LiveTrajectory;
-      liveMode: LiveMirror;
-      control: SessionControls & { updateConfig: (config: Config) => void };
-    }
+  | LiveSessionMode
   | {
       mode: "lost";
       config: Config;
@@ -193,16 +197,19 @@ export function inputFieldAvailable(
 }
 
 function appendAndPersistHistory(
-  session: Session,
+  sessionMode: LiveSessionMode,
   prevHistory: readonly HistoryNode[],
-  itemsToInsert: HistoryItem[],
+  itemsToInsert: NonEmptyHistoryItems,
   model: ModelConfig,
-): HistoryNode[] {
-  const parentNodeId = prevHistory.at(-1)?.nodeId ?? null;
-  return [
-    ...prevHistory,
-    ...insertHistoryItems(session, parentNodeId, itemsToInsert, serializeModelJson(model)),
-  ];
+) {
+  const [session, history] = updateActiveHistoryPath({
+    session: sessionMode.session,
+    history: prevHistory,
+    firstDiscardedIndex: prevHistory.length,
+    itemsToInsert,
+    modelJson: serializeModelJson(model),
+  });
+  return { sessionMode: { ...sessionMode, session }, history };
 }
 
 // The inflight mirror belongs to the root conversation; child streams only tick the byte
@@ -243,22 +250,43 @@ export const useAppStore = create<UiState>((set, get) => {
   };
 
   const createTrajectory = (args: {
-    session: Session;
     history: readonly HistoryNode[];
     config: Config;
     transport: Transport;
     protocol: protocols.Protocol<Backend>;
   }): LiveTrajectory => {
-    const { session, history, config, transport, protocol } = args;
+    const { history, config, transport, protocol } = args;
     const exitController = new AbortController();
     const throttle = throttledBuffer<Partial<UiState>>(300, set);
     let responseByteCount = 0;
     let compactionByteCount = 0;
     let rewindInterruptedTurn = false;
 
-    const isCurrent = () => {
+    const currentLiveMode = () => {
       const mode = get().sessionMode;
-      return mode.mode === "live" && mode.trajectory.instance === instance;
+      return mode.mode === "live" && mode.trajectory.instance === instance ? mode : null;
+    };
+    const isCurrent = () => currentLiveMode() != null;
+
+    const handlePersistenceError = (error: unknown): boolean => {
+      if (!(error instanceof SessionNotFoundError)) return false;
+      const sessionNotFound = error;
+      set(state =>
+        state.sessionMode.mode !== "live"
+          ? {}
+          : {
+              sessionMode: {
+                mode: "lost",
+                config: state.sessionMode.config,
+                transport: state.sessionMode.transport,
+                trajectory: state.sessionMode.trajectory,
+                sessionId: sessionNotFound.sessionId,
+                sessionLostError: sessionNotFound.message,
+              },
+            },
+      );
+      exitController.abort();
+      return true;
     };
 
     const gateState: OctoGateState = {
@@ -267,22 +295,16 @@ export const useAppStore = create<UiState>((set, get) => {
     };
 
     const insertIrs = (irs: OctoIR[]) => {
-      if (irs.length === 0) return;
-      const start = get().history.length;
-      set(state => {
-        return {
-          history: appendAndPersistHistory(
-            session,
-            state.history,
-            irs.map(ir => ({ type: "llm-ir", ir })),
-            currentModel(),
-          ),
-          inflightResponse: null,
-        };
-      });
+      const items = irs.map<HistoryItem>(ir => ({ type: "llm-ir", ir }));
+      if (!hasHistoryItems(items)) return;
+      const sessionMode = currentLiveMode();
+      if (!sessionMode) return;
+      const previous = get().history;
+      const updated = appendAndPersistHistory(sessionMode, previous, items, currentModel());
+      set({ ...updated, inflightResponse: null });
       // One database transaction for the entire commit; retain every IR's node identity
       // for rewinds and subsequent nested-trajectory overwrites.
-      for (const node of get().history.slice(start)) {
+      for (const node of updated.history.slice(previous.length)) {
         if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
       }
     };
@@ -452,47 +474,45 @@ export const useAppStore = create<UiState>((set, get) => {
               }
             }
           } catch (e) {
-            if (e instanceof SessionNotFoundError) {
-              set(state =>
-                state.sessionMode.mode !== "live"
-                  ? {}
-                  : {
-                      sessionMode: {
-                        mode: "lost",
-                        config: state.sessionMode.config,
-                        transport: state.sessionMode.transport,
-                        trajectory: state.sessionMode.trajectory,
-                        sessionId: session.metadata.sessionId,
-                        sessionLostError: e.message,
-                      },
-                    },
-              );
-              exitController.abort();
-              return;
-            }
+            if (handlePersistenceError(e)) return;
             throw e;
           }
         },
         rewind: ({ removed, content }) => {
-          if (!isCurrent()) return;
+          const sessionMode = currentLiveMode();
+          if (!sessionMode) return;
           if (removed.length > 0) {
-            const first = irNodeMap.get(removed[0]);
-            if (first == null) throw new Error("rewind target is missing from history");
-            const start = get().history.findIndex(node => node.nodeId === first.nodeId);
-            const trimmed = get().history.slice(start);
-            // Dropping the trimmed rows keeps a fresh append legal (one root per tree) and
-            // stops rewound turns from resurrecting on session reload.
-            deleteHistoryNodes(trimmed.map(node => node.nodeId));
-            set(state => {
+            const rewindDraft = (state: UiState) => {
               const textParts = content?.filter(part => part.type === "text") || [];
               const images = content?.filter(part => part.type === "image") || [];
               return {
-                history: state.history.slice(0, start),
                 query: textParts.map(item => item.content).join(""),
                 attachedImages: images.map(item => item.image),
                 inputResetNonce: state.inputResetNonce + 1,
               };
-            });
+            };
+            try {
+              const first = irNodeMap.get(removed[0]);
+              if (first == null) throw new Error("rewind target is missing from history");
+              const currentHistory = get().history;
+              const firstDiscardedIndex = currentHistory.findIndex(
+                node => node.nodeId === first.nodeId,
+              );
+              // Moving the active path retains the old branch without resurrecting it on reload.
+              const [session, history] = rewindActiveHistoryPath({
+                session: sessionMode.session,
+                history: currentHistory,
+                firstDiscardedIndex,
+              });
+              set(state => ({
+                sessionMode: { ...sessionMode, session },
+                history,
+                ...rewindDraft(state),
+              }));
+            } catch (e) {
+              if (!handlePersistenceError(e)) throw e;
+              set(rewindDraft);
+            }
             return;
           }
           set(state => {
@@ -629,7 +649,6 @@ export const useAppStore = create<UiState>((set, get) => {
       if (node.type === "llm-ir") irNodeMap.set(node.ir, node);
     }
     const trajectory = createTrajectory({
-      session: args.session,
       history: repairedHistory,
       config: args.config,
       transport: args.transport,
@@ -655,7 +674,7 @@ export const useAppStore = create<UiState>((set, get) => {
   };
 
   const hydrate: SessionControls["hydrate"] = args => {
-    return swapInto({ ...args, modelOverride: latestModelJson(args.history) });
+    return swapInto({ ...args, modelOverride: endpointModelJson(args.history) });
   };
 
   const newSession = async (
@@ -676,7 +695,7 @@ export const useAppStore = create<UiState>((set, get) => {
     transport: Transport;
     trajectory: LiveTrajectory;
     liveMode: LiveMirror;
-  }): Extract<SessionMode, { mode: "live" }> => ({
+  }): LiveSessionMode => ({
     mode: "live",
     ...args,
     control: {
@@ -796,16 +815,16 @@ export const useAppStore = create<UiState>((set, get) => {
     },
 
     notify: notif => {
-      const { sessionMode } = get();
+      const { sessionMode, history } = get();
       if (sessionMode.mode !== "live") return;
-      set({
-        history: appendAndPersistHistory(
-          sessionMode.session,
-          get().history,
+      set(
+        appendAndPersistHistory(
+          sessionMode,
+          history,
           [{ type: "notification", content: notif }],
           currentModel(),
         ),
-      });
+      );
     },
 
     setUnchained: unchained => {

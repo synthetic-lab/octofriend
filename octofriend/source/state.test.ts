@@ -3,24 +3,32 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import {
   inputFieldAvailable,
   useAppStore,
+  type LiveSessionMode,
   type PermissionUiState,
   type SessionMode,
 } from "./state.ts";
 import type { Config } from "./config.ts";
 import { db } from "./db/db.ts";
+import { expectExists } from "./db/query.ts";
 import type { HistoryItem, HistoryNode } from "./session-history/index.ts";
-import { createSession, insertHistoryItems, loadSession } from "./session-history/index.ts";
+import {
+  createSession,
+  deleteSession,
+  hasHistoryItems,
+  loadSession,
+  updateActiveHistoryPath,
+} from "./session-history/index.ts";
 import { serializeModelJson } from "./session-history/model-json.ts";
 import type { OctoPermissionControl } from "./octo-permissions.ts";
 import {
   historyItems,
   llmIrs,
+  sessions,
   treeNodes,
-  trees,
 } from "./session-history/schema/session-history-schema.ts";
 import {
   answeredToolCallId,
@@ -158,12 +166,19 @@ function historyRoles(): string[] {
     .history.map(node => (node.type === "llm-ir" ? node.ir.role : node.type));
 }
 
+function sessionTreeId(sessionId: string) {
+  return db()
+    .select({ treeId: treeNodes.treeId })
+    .from(sessions)
+    .innerJoin(treeNodes, eq(treeNodes.id, sessions.endpointNodeId))
+    .where(eq(sessions.sessionUuid, sessionId));
+}
+
 function dbNodeCount(sessionId: string): number {
   return db()
     .select({ id: treeNodes.id })
     .from(treeNodes)
-    .innerJoin(trees, eq(trees.id, treeNodes.treeId))
-    .where(eq(trees.name, sessionId))
+    .where(eq(treeNodes.treeId, sessionTreeId(sessionId)))
     .all().length;
 }
 
@@ -173,8 +188,7 @@ function dbLlmIrCount(sessionId: string, marker: string): number {
     .from(llmIrs)
     .innerJoin(historyItems, eq(historyItems.llmIrId, llmIrs.id))
     .innerJoin(treeNodes, eq(treeNodes.historyItemId, historyItems.id))
-    .innerJoin(trees, eq(trees.id, treeNodes.treeId))
-    .where(eq(trees.name, sessionId))
+    .where(eq(treeNodes.treeId, sessionTreeId(sessionId)))
     .all()
     .filter(row => row.json.includes(marker)).length;
 }
@@ -271,7 +285,7 @@ function makeProtocol(queue: ProtocolQueueItem[]) {
 
 /* Store-driving helpers. */
 
-function currentLive(): Extract<SessionMode, { mode: "live" }> | null {
+function currentLive(): LiveSessionMode | null {
   const mode = useAppStore.getState().sessionMode;
   return mode.mode === "live" ? mode : null;
 }
@@ -384,10 +398,17 @@ async function bootSession(queue: ProtocolQueueItem[]) {
 }
 
 async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) {
+  if (!hasHistoryItems(items)) throw new Error("Expected saved history for hydration");
   const transport = new LocalTransport();
   const { protocol, calls } = makeProtocol(queue);
-  const session = createSession(process.cwd(), { kind: "local" });
-  const nodes = insertHistoryItems(session, null, items, testModelJson);
+  const [session, nodes] = updateActiveHistoryPath({
+    session: createSession(process.cwd(), { kind: "local" }),
+    history: [],
+    firstDiscardedIndex: 0,
+    itemsToInsert: items,
+    modelJson: testModelJson,
+  });
+  const initialSessionId = session.metadata.sessionId!;
   await bootControls.hydrate({
     session,
     history: nodes,
@@ -396,7 +417,7 @@ async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) 
     protocol,
   });
   await waitFor(currentLive);
-  return { session, nodes, protocolCalls: calls };
+  return { session, nodes, initialSessionId, protocolCalls: calls };
 }
 
 function permissionControl(): OctoPermissionControl {
@@ -514,7 +535,7 @@ describe("boot and response mirror", () => {
 
 describe("runnable session hydration", () => {
   it("restores an unanswered user prompt without making a request", async () => {
-    const { session, protocolCalls } = await hydrateSession(
+    const { initialSessionId, protocolCalls } = await hydrateSession(
       [
         {
           type: "llm-ir",
@@ -527,7 +548,7 @@ describe("runnable session hydration", () => {
     await waitFor(() => useAppStore.getState().history.length === 0);
     expect(useAppStore.getState().query).toBe("unfinished prompt");
     expect(protocolCalls).toEqual([]);
-    expect(dbNodeCount(session.metadata.sessionId!)).toBe(0);
+    expect(dbNodeCount(initialSessionId)).toBe(2);
   });
 
   it("keeps a draft while interrupting an unanswered saved prompt", async () => {
@@ -1014,7 +1035,7 @@ describe("error-mode mirrors", () => {
     expect(useAppStore.getState().query).toBe("new question");
     expect(useAppStore.getState().inputResetNonce).toBeGreaterThan(nonceAfterHydrate);
     expect(historyRoles()).toEqual(["user", "assistant"]);
-    expect(dbNodeCount(session.metadata.sessionId!)).toBe(2);
+    expect(dbNodeCount(session.metadata.sessionId!)).toBe(4);
 
     await waitForNextTurn(() => respond("edited prompt text"));
 
@@ -1028,7 +1049,7 @@ describe("error-mode mirrors", () => {
       "request-snapshot-end",
       ...assistantSnapshot,
     ]);
-    expect(dbNodeCount(session.metadata.sessionId!)).toBe(9);
+    expect(dbNodeCount(session.metadata.sessionId!)).toBe(11);
     // The edited request reaches the model in the re-compaction; after it, requests lower to
     // just the checkpoint.
     const compactionRequest = protocolCalls[0].irs;
@@ -1039,15 +1060,64 @@ describe("error-mode mirrors", () => {
     expect(protocolCalls[1].irs.map(m => m.role)).toEqual(["lowered-checkpoint"]);
   });
 
-  it("degrades to the lost mode when the session's tree disappears", async () => {
+  it("preserves a rewind draft when the session disappears", async () => {
+    const image = {
+      mimeType: "image/png" as const,
+      base64Data: "aW1hZ2U=",
+      dataUrl: "data:image/png;base64,aW1hZ2U=",
+      filePath: "/test/deleted-session.png",
+      sizeBytes: 5,
+    };
+    const { initialSessionId } = await hydrateSession(
+      [
+        {
+          type: "llm-ir",
+          ir: { role: "user", content: [{ type: "text", content: "original prompt" }] },
+        },
+        { type: "llm-ir", ir: assistantMessage({ content: "seeded answer" }) },
+        {
+          type: "llm-ir",
+          ir: {
+            role: "user",
+            content: [
+              { type: "text", content: "preserve this draft" },
+              { type: "image", image },
+            ],
+          },
+        },
+        {
+          type: "llm-ir",
+          ir: { role: "compaction-error", requestError: "empty summary", curl: null },
+        },
+      ],
+      [],
+    );
+    const compactionError = await waitTrajectoryMode("compaction-error");
+    const historyBeforeRewind = useAppStore.getState().history;
+    const nonceBeforeRewind = useAppStore.getState().inputResetNonce;
+    expect(deleteSession(initialSessionId)).toBe(true);
+
+    await compactionError.control.rewind();
+
+    const lost = useAppStore.getState().sessionMode;
+    expect(lost.mode).toBe("lost");
+    if (lost.mode !== "lost") throw new Error("Expected a lost session");
+    await lost.trajectory.finished;
+    expect(lost.trajectory.instance.mode.mode).toBe("aborted");
+    expect(lost.sessionId).toBe(initialSessionId);
+    expect(lost.sessionLostError).toContain("does not exist");
+    expect(useAppStore.getState().history).toEqual(historyBeforeRewind);
+    expect(useAppStore.getState().query).toBe("preserve this draft");
+    expect(useAppStore.getState().attachedImages).toEqual([image]);
+    expect(useAppStore.getState().inputResetNonce).toBeGreaterThan(nonceBeforeRewind);
+  });
+
+  it("degrades to the lost mode when the session is deleted before the next turn", async () => {
     const { session } = await bootSession([plain("first")]);
     await waitForNextTurn(() => respond("hi"));
     const sessionId = session.metadata.sessionId!;
 
-    const treeId = db().select({ id: trees.id }).from(trees).where(eq(trees.name, sessionId)).get()!
-      .id;
-    db().delete(treeNodes).where(eq(treeNodes.treeId, treeId)).run();
-    db().delete(trees).where(eq(trees.id, treeId)).run();
+    expect(deleteSession(sessionId)).toBe(true);
 
     await respond("again");
     const lost = await waitFor(() => {
@@ -1088,7 +1158,16 @@ describe("history persistence (BUGS.md #8, #12)", () => {
     // updates: splitting one commit across multiple transactions must fail this test.
     const transactions = spyOn(database, "transaction").mockImplementation((callback, options) => {
       const result = transaction(callback, options);
-      const loaded = loadSession(session.metadata.sessionId!);
+      const sessionId =
+        session.metadata.sessionId ??
+        expectExists(
+          database
+            .select({ uuid: sessions.sessionUuid })
+            .from(sessions)
+            .orderBy(desc(sessions.id))
+            .get(),
+        ).uuid;
+      const loaded = loadSession(sessionId);
       if (loaded == null) throw new Error("Committed session could not be reloaded");
       committedHistories.push(loaded.history);
       return result;
@@ -1229,6 +1308,7 @@ describe("history persistence (BUGS.md #8, #12)", () => {
     ]);
 
     await respond("hi");
+    const originalSessionId = await waitFor(() => session.metadata.sessionId);
     const responding = await waitTrajectoryMode("responding");
     await responding.control.interrupt();
     await waitTrajectoryMode("ready-for-request");
@@ -1236,10 +1316,12 @@ describe("history persistence (BUGS.md #8, #12)", () => {
 
     expect(useAppStore.getState().query).toBe("hi");
     expect(useAppStore.getState().inflightResponse).toBeNull();
-    const sessionId = session.metadata.sessionId!;
-    expect(dbLlmIrCount(sessionId, "reasoning-stream-marker")).toBe(0);
-    expect(dbLlmIrCount(sessionId, "unreached-full-answer")).toBe(0);
-    expect(dbNodeCount(sessionId)).toBe(0);
+    expect(session.metadata.sessionId).toBe(originalSessionId);
+    const rewoundSession = expectExists(currentLive()).session;
+    expect(rewoundSession.metadata.sessionId).toBeNull();
+    expect(dbLlmIrCount(originalSessionId, "reasoning-stream-marker")).toBe(0);
+    expect(dbLlmIrCount(originalSessionId, "unreached-full-answer")).toBe(0);
+    expect(dbNodeCount(originalSessionId)).toBe(4);
 
     // The restored draft can be edited and sent, continuing the turn cleanly.
     await waitForNextTurn(() => respond("edited hi"));
@@ -1249,6 +1331,13 @@ describe("history persistence (BUGS.md #8, #12)", () => {
       "assistant",
       "request-snapshot-end",
     ]);
+    const newSessionId = expectExists(rewoundSession.metadata.sessionId);
+    expect(newSessionId).not.toBe(originalSessionId);
+    expect(dbNodeCount(originalSessionId)).toBe(4);
+    expect(dbNodeCount(newSessionId)).toBe(4);
+    expect(loadSession(newSessionId)?.history).toEqual(
+      JSON.parse(JSON.stringify(useAppStore.getState().history)),
+    );
   });
 
   it("keeps an interrupted reasoning-only turn when a draft was in progress", async () => {
