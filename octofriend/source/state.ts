@@ -57,6 +57,7 @@ import { SKIP_CONFIRMATION_TOOLS } from "./tools/index.ts";
 import { estimateTokens } from "./ir/count-ir-tokens.ts";
 import { octoAgent, type OctoIR } from "./ir/octo-ir.ts";
 import { drain } from "./logger.ts";
+import { createWebSearch } from "./web-search.ts";
 
 export const MAX_RETRY_COUNT = 20;
 
@@ -346,9 +347,11 @@ export const useAppStore = create<UiState>((set, get) => {
       },
       getData: async () => {
         const config = currentConfig();
+        const searchConfig = await readSearchConfig(config);
         return {
           ...config,
-          searchConfig: await readSearchConfig(config),
+          fetchUrl: (url: string, signal: AbortSignal) => fetch(url, { signal }),
+          search: searchConfig == null ? null : createWebSearch(searchConfig),
           skillPaths: config.skills?.paths,
           lsp: config.lsp === false ? { disabled: true, config: {} } : { config: config.lsp ?? {} },
         };

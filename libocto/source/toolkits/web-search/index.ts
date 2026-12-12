@@ -1,28 +1,20 @@
 import type { AgentToolkit } from "../../llm-ir.ts";
 import { t } from "structural";
 import { TOOL_BUILDER } from "../tool-def.ts";
-import { err, ok, attempt } from "../../result.ts";
-import { fetcher } from "../../fetch.ts";
+import { ok, attempt } from "../../result.ts";
 
-export type ResolvedSearchConfig = {
+export type SearchResult = {
   url: string;
-  key: string;
+  title?: string | null;
+  highlights: string[];
+  published?: string | null;
 };
+
+export type WebSearch = (query: string, signal: AbortSignal) => Promise<SearchResult[]>;
 
 export type WebSearchData = {
-  searchConfig: ResolvedSearchConfig | null;
+  search: WebSearch | null;
 };
-
-const SearchResultsSchema = t.subtype({
-  results: t.array(
-    t.subtype({
-      url: t.str,
-      title: t.optional(t.str.or(t.nil)),
-      highlights: t.array(t.str),
-      published: t.optional(t.str.or(t.nil)),
-    }),
-  ),
-});
 
 export const webSearchTool = TOOL_BUILDER.withData<WebSearchData>()
   .declare({
@@ -36,34 +28,15 @@ or to find data that was created after your training knowledge date cutoff.
     }),
   })
   .define(async ({ data }) => {
-    const searchConf = data.searchConfig;
-    if (searchConf == null) return null;
+    const search = data.search;
+    if (search == null) return null;
 
     return {
       async run({ signal, toolCall }) {
         const query = toolCall.parsed.arguments.query;
         return attempt(`Web search failed: ${query}`, async () => {
-          const response = await fetcher.fetch(searchConf.url, {
-            headers: {
-              authorization: `Bearer ${searchConf.key}`,
-            },
-            method: "POST",
-            body: JSON.stringify({
-              query,
-            }),
-            signal,
-          });
-          if (!response.ok) {
-            const body = await response.text().catch(() => "");
-            const trimmed = body.trim();
-            return err(
-              `Web search failed: status code ${response.status}` +
-                (trimmed.length > 0 ? `\n${trimmed}` : ""),
-            );
-          }
-          const json = await response.json();
-          const results = SearchResultsSchema.slice(json);
-          const content = results.results.map(entry => JSON.stringify(entry)).join("\n");
+          const results = await search(query, signal);
+          const content = results.map(entry => JSON.stringify(entry)).join("\n");
           return ok({
             type: "output",
             content: [{ type: "text", content }],
