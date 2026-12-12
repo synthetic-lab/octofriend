@@ -2,6 +2,7 @@ import { prompt } from "../../system-prompt.ts";
 import * as gitDiff from "../git-diff/index.ts";
 import * as gitLog from "../git-log/index.ts";
 import * as gitShow from "../git-show/index.ts";
+import * as gitStatus from "../git-status/index.ts";
 import * as glob from "../glob/index.ts";
 import * as grep from "../grep/index.ts";
 import * as list from "../list/index.ts";
@@ -35,6 +36,7 @@ export const exploreAgent = {
     "git-diff-revisions": gitDiff.gitDiffRevisionsTool,
     "git-log": gitLog.gitLogTool,
     "git-show": gitShow.gitShowTool,
+    "git-status": gitStatus.gitStatusTool,
     read: read.readTool,
     "partial-read": partialRead.partialReadTool,
     list: list.listTool,

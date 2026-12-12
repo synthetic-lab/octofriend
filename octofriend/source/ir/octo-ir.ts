@@ -10,6 +10,7 @@ export const octoAgent = agent
   .use(toolkits.gitDiff.toolkit)
   .use(toolkits.gitLog.toolkit)
   .use(toolkits.gitShow.toolkit)
+  .use(toolkits.gitStatus.toolkit)
   .use(toolkits.shell.toolkit)
   .use(toolkits.edit.toolkit)
   .use(toolkits.fetch.toolkit)

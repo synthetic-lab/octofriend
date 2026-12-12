@@ -13,6 +13,7 @@ export const SKIP_CONFIRMATION_TOOLS: Array<keyof OctoToolRegistry> = [
   "git-diff-revisions",
   "git-log",
   "git-show",
+  "git-status",
   "skill",
   "web-search",
   "fetch",

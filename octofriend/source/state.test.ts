@@ -636,7 +636,7 @@ describe("runnable session hydration", () => {
 
 describe("Git tools", () => {
   it.each(["root", "explore"])(
-    "%s reads history, file contents and both sides of the index without a permission prompt",
+    "%s reads history, status and both sides of the index without a permission prompt",
     async agent => {
       const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "octo-git-"));
       tempDirs.push(cwd);
@@ -658,6 +658,7 @@ describe("Git tools", () => {
           original: { filePath: "notes.txt" },
           parsed: { filePath: "notes.txt" },
         },
+        { type: "tool-call", name: "git-status", toolCallId: "status", original: {}, parsed: {} },
         {
           type: "tool-call",
           name: "git-diff-staged",
@@ -718,6 +719,7 @@ describe("Git tools", () => {
       expect(outputs.map(ir => ir.content)).toEqual([
         [{ type: "text", content: expect.stringContaining(" initial\n") }],
         [{ type: "text", content: "committed line\n" }],
+        [{ type: "text", content: expect.stringContaining("MM notes.txt\n?? new.txt") }],
         [{ type: "text", content: expect.stringContaining("-committed line\n+staged line") }],
         [{ type: "text", content: expect.stringContaining("-staged line\n+working line") }],
         [{ type: "text", content: expect.stringContaining("-initial line\n+committed line") }],
@@ -779,6 +781,7 @@ describe("explore subagent", () => {
         "git-diff-working-tree",
         "git-log",
         "git-show",
+        "git-status",
         "glob",
         "grep",
         "list",
