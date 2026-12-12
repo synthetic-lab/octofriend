@@ -42,7 +42,7 @@ test("migration 0006 repairs existing installations automatically", () => {
       undefined,
     );
     sqlite.exec(`
-      INSERT INTO trees (id, name, cwd, updated_at) VALUES (1, 'saved-session', '/tmp', 1);
+      INSERT INTO trees (id, name, cwd, updated_at) VALUES (1, 'saved-session', '/tmp', 12345);
       INSERT INTO local_launches (id, unchained) VALUES (1, 0);
       INSERT INTO launches (id, local_launch_id) VALUES (1, 1);
       INSERT INTO request_failed_items (id) VALUES (1);
@@ -80,11 +80,14 @@ test("migration 0006 repairs existing installations automatically", () => {
     expect(sqlite.query("SELECT * FROM tree_nodes ORDER BY id").all()).toHaveLength(4);
     expect(
       sqlite
-        .query("SELECT tree_id, endpoint_node_id FROM sessions WHERE name = 'saved-session'")
+        .query(
+          "SELECT tree_id, endpoint_node_id, updated_at FROM sessions WHERE name = 'saved-session'",
+        )
         .get(),
     ).toEqual({
       tree_id: 1,
       endpoint_node_id: 4,
+      updated_at: 12345,
     });
     expect(sqlite.query("SELECT model_json FROM history_items ORDER BY id").all()).toEqual([
       { model_json: NO_MODEL_RECORDED },
@@ -96,7 +99,7 @@ test("migration 0006 repairs existing installations automatically", () => {
       sqlite
         .query("SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1")
         .get(),
-    ).toEqual({ created_at: migrations[7]!.folderMillis });
+    ).toEqual({ created_at: migrations.at(-1)?.folderMillis });
     expect(sqlite.inTransaction).toBe(false);
   } finally {
     sqlite.close();

@@ -3,6 +3,7 @@ CREATE TABLE `sessions` (
 	`name` text NOT NULL,
 	`tree_id` integer NOT NULL,
 	`endpoint_node_id` integer,
+	`updated_at` integer NOT NULL,
 	FOREIGN KEY (`tree_id`) REFERENCES `trees`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`endpoint_node_id`,`tree_id`) REFERENCES `tree_nodes`(`id`,`tree_id`) ON UPDATE no action ON DELETE cascade
 );
@@ -13,8 +14,8 @@ CREATE INDEX `sessions_tree_id_idx` ON `sessions` (`tree_id`);
 --> statement-breakpoint
 CREATE INDEX `sessions_endpoint_node_id_idx` ON `sessions` (`endpoint_node_id`);
 --> statement-breakpoint
-INSERT INTO sessions (name, tree_id, endpoint_node_id)
-SELECT trees.name, trees.id, (
+INSERT INTO sessions (name, tree_id, updated_at, endpoint_node_id)
+SELECT trees.name, trees.id, trees.updated_at, (
   SELECT id FROM tree_nodes
   WHERE tree_id = trees.id AND is_leaf = 1
   ORDER BY created_at DESC, id DESC
@@ -38,7 +39,13 @@ ALTER TABLE `__new_previews` RENAME TO `previews`;
 --> statement-breakpoint
 DROP INDEX `trees_name_unique`;
 --> statement-breakpoint
+DROP INDEX `trees_cwd_updated_at_idx`;
+--> statement-breakpoint
+CREATE INDEX `trees_cwd_idx` ON `trees` (`cwd`);
+--> statement-breakpoint
 ALTER TABLE `trees` DROP COLUMN `name`;
+--> statement-breakpoint
+ALTER TABLE `trees` DROP COLUMN `updated_at`;
 --> statement-breakpoint
 -- Deleting the root clears every session endpoint in that tree.
 CREATE TRIGGER tree_nodes_clear_root_endpoint

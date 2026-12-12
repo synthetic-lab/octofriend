@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { db } from "../db/db.ts";
 import { expectExists } from "../db/query.ts";
@@ -264,6 +264,7 @@ it("resumes the last tab to write and keeps both branches", () => {
 });
 
 it("rewinds one session independently when two sessions share an endpoint", () => {
+  using now = spyOn(Date, "now").mockReturnValue(1000);
   const cwd = "/test/shared-endpoint";
   const original = createSession(cwd, LOCAL_CLI_ARGS);
   const history = updateActiveHistoryPath({
@@ -283,17 +284,29 @@ it("rewinds one session independently when two sessions share an endpoint", () =
     })
     .run();
   const branch = expectExists(loadSession(branchId));
+  now.mockReturnValue(2000);
   rewindActiveHistoryPath({ ...branch, firstDiscardedIndex: 1 });
 
   const originalId = expectExists(original.metadata.sessionId);
   expect(loadSession(originalId)?.history).toEqual(history);
   expect(loadSession(branchId)?.history).toEqual(history.slice(0, 1));
-  expect(listSessions(cwd)).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ sessionId: originalId, preview: "Second" }),
-      expect.objectContaining({ sessionId: branchId, preview: "First" }),
-    ]),
-  );
+  expect(listSessions(cwd)).toEqual([
+    { sessionId: branchId, preview: "First", updatedAt: 2000 },
+    { sessionId: originalId, preview: "Second", updatedAt: 1000 },
+  ]);
+
+  now.mockReturnValue(3000);
+  updateActiveHistoryPath({
+    session: original,
+    history,
+    firstDiscardedIndex: history.length,
+    itemsToInsert: [{ type: "notification", content: "Resumed" }],
+    modelJson: TEST_MODEL_JSON,
+  });
+  expect(listSessions(cwd)).toEqual([
+    { sessionId: originalId, preview: "Second", updatedAt: 3000 },
+    { sessionId: branchId, preview: "First", updatedAt: 2000 },
+  ]);
 });
 
 it("starts a new session for a root replacement and retains the original branch", () => {
