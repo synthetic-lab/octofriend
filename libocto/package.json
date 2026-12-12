@@ -1,6 +1,6 @@
 {
   "name": "libocto",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "An agent SDK for building model-driven applications.",
   "license": "MIT",
   "type": "module",

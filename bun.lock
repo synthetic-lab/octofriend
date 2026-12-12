@@ -17,7 +17,7 @@
     },
     "libocto": {
       "name": "libocto",
-      "version": "0.0.1",
+      "version": "0.0.2",
       "dependencies": {
         "@anthropic-ai/sdk": "^0.115.0",
         "@modelcontextprotocol/sdk": "^1.32.0",
