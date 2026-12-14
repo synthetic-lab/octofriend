@@ -402,7 +402,7 @@ async function hydrateSession(items: HistoryItem[], queue: ProtocolQueueItem[]) 
   if (!hasHistoryItems(items)) throw new Error("Expected saved history for hydration");
   const transport = new LocalTransport();
   const { protocol, calls } = makeProtocol(queue);
-  const [session, nodes] = updateActiveHistoryPath({
+  const { session, history: nodes } = updateActiveHistoryPath({
     session: createSession(process.cwd(), { kind: "local" }),
     history: [],
     firstDiscardedIndex: 0,

@@ -218,7 +218,7 @@ function appendAndPersistHistory(
   itemsToInsert: NonEmptyHistoryItems,
   model: ModelConfig,
 ) {
-  const [session, history] = updateActiveHistoryPath({
+  const { session, history } = updateActiveHistoryPath({
     session: sessionMode.session,
     history: prevHistory,
     firstDiscardedIndex: prevHistory.length,
@@ -524,7 +524,7 @@ export const useAppStore = create<UiState>((set, get) => {
                 node => node.nodeId === first.nodeId,
               );
               // Moving the active path retains the old branch without resurrecting it on reload.
-              const [session, history] = rewindActiveHistoryPath({
+              const { session, history } = rewindActiveHistoryPath({
                 session: sessionMode.session,
                 history: currentHistory,
                 firstDiscardedIndex,
