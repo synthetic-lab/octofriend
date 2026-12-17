@@ -287,8 +287,7 @@ function AppContent({
     query,
     queuedSteering,
     unchained,
-    isEditingMessage,
-    editTargetNodeId,
+    editTarget,
   } = useAppStore(
     useShallow(state => ({
       history: state.history,
@@ -303,8 +302,7 @@ function AppContent({
       query: state.query,
       queuedSteering: state.queuedSteering,
       unchained: state.unchained,
-      isEditingMessage: state.messageEdit != null,
-      editTargetNodeId: state.messageEdit?.targetNodeId ?? null,
+      editTarget: state.messageEdit?.target ?? null,
     })),
   );
   const [tempNotification, setTempNotification] = useState<string | null>(
@@ -368,6 +366,11 @@ function AppContent({
   const liveMirror = sessionMode.mode === "live" ? sessionMode.liveMode : null;
   const trajectoryMode = liveMirror?.trajectoryMode ?? null;
   const permissionUiType = liveMirror?.permissionUi.type ?? null;
+  const isEditingMessage = editTarget != null;
+  const editTargetIndex = useMemo(
+    () => (editTarget == null ? null : history.lastIndexOf(editTarget)),
+    [history, editTarget],
+  );
   const canEditMessage =
     trajectoryMode != null && trajectoryMode.mode !== "aborted" && !isEditingMessage && !isMenuOpen;
   const openMessageActions = canEditMessage ? setMessageActionsTarget : null;
@@ -475,7 +478,7 @@ function AppContent({
                               <TranscriptHistory
                                 rootRef={transcriptRef}
                                 history={history}
-                                editTargetNodeId={editTargetNodeId}
+                                editTargetIndex={editTargetIndex}
                                 trajectory={sessionMode.trajectory.instance}
                                 trajectoryMode={trajectoryMode}
                                 onMessageActions={openMessageActions}
@@ -518,10 +521,9 @@ function AppContent({
                             </TerminalFlex>
                           </TerminalFlex>
                         </TerminalFlex>
-                        {editTargetNodeId != null &&
-                          !history.some(node => node.nodeId === editTargetNodeId) && (
-                            <Span style={{ color: "red" }}>{MISSING_EDIT_TARGET}</Span>
-                          )}
+                        {editTargetIndex === -1 && (
+                          <Span style={{ color: "red" }}>{MISSING_EDIT_TARGET}</Span>
+                        )}
                         {sessionMode.mode === "lost" ? (
                           <SessionLostScreen
                             sessionId={sessionMode.sessionId}
@@ -566,22 +568,21 @@ function AppContent({
 function TranscriptHistory({
   rootRef,
   history,
-  editTargetNodeId,
+  editTargetIndex,
   trajectory,
   trajectoryMode,
   onMessageActions,
 }: {
   rootRef: React.RefObject<DivElement | null>;
   history: readonly HistoryNode[];
-  editTargetNodeId: number | null;
+  editTargetIndex: number | null;
   trajectory: LiveTrajectory["instance"];
   trajectoryMode: TrajectoryMode<typeof octoAgent> | null;
   onMessageActions: ((message: UserMessageNode) => void) | null;
 }) {
   const { staticHistory, liveHistory } = useMemo(() => {
-    const editTargetIndex =
-      editTargetNodeId == null ? -1 : history.findIndex(node => node.nodeId === editTargetNodeId);
-    const visibleHistory = editTargetIndex < 0 ? history : history.slice(0, editTargetIndex);
+    const visibleHistory =
+      editTargetIndex == null || editTargetIndex < 0 ? history : history.slice(0, editTargetIndex);
     // An active subagent is already in history, and notifications can follow it. Leave
     // that entire suffix outside the fixed-height virtualizer without reordering it.
     const firstDynamic = visibleHistory.findIndex(
@@ -595,7 +596,7 @@ function TranscriptHistory({
       staticHistory: visibleHistory.slice(0, split),
       liveHistory: visibleHistory.slice(split),
     };
-  }, [history, editTargetNodeId, trajectory, trajectoryMode]);
+  }, [history, editTargetIndex, trajectory, trajectoryMode]);
 
   return (
     <>
@@ -972,7 +973,7 @@ function BottomBarContent({
     [addAttachedImage, inputResetNonce],
   );
   useCtrlC(() => {
-    if (inputMode.kind === "vim" || messageEdit?.replacement != null) return;
+    if (inputMode.kind === "vim" || messageEdit?.submission.status === "sending") return;
     setQuery("");
   });
   useKeyboard(event => {
@@ -1066,7 +1067,7 @@ function BottomBarContent({
   );
   const editor = (
     <TerminalFlex style={{ flexDirection: "column" }}>
-      <InputDisabledProvider disabled={messageEdit?.replacement != null}>
+      <InputDisabledProvider disabled={messageEdit?.submission.status === "sending"}>
         <MultimediaInput
           key={inputResetNonce}
           inputHistory={inputHistory}

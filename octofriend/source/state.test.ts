@@ -448,6 +448,16 @@ function sessionError(error: unknown): never {
 /* Tests */
 
 describe("message editing", () => {
+  function editedImage(): ImageInfo {
+    return {
+      mimeType: "image/png",
+      base64Data: "aW1hZ2U=",
+      dataUrl: "data:image/png;base64,aW1hZ2U=",
+      filePath: "/tmp/edited.png",
+      sizeBytes: 5,
+    };
+  }
+
   it.each(["responding", "payment-error"] as const)(
     "sends an edit while a child is in %s without continuing its old parent turn",
     async childMode => {
@@ -599,9 +609,7 @@ describe("message editing", () => {
         "interrupted-by-user",
         "request-snapshot-end",
       ]);
-      expect(useAppStore.getState().messageEdit?.targetNodeId).toBe(
-        historyNodeForMessage(target).nodeId,
-      );
+      expect(useAppStore.getState().messageEdit?.target.ir).toBe(target);
       expect(useAppStore.getState().query).toBe("Newer changes");
       const sessionId = session.metadata.sessionId ?? sessionError("No session id");
       expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
@@ -637,9 +645,7 @@ describe("message editing", () => {
       finishAbort.resolve();
       await waitTrajectoryMode("ready-for-request");
 
-      expect(useAppStore.getState().messageEdit?.targetNodeId).toBe(
-        historyNodeForMessage(target).nodeId,
-      );
+      expect(useAppStore.getState().messageEdit?.target.ir).toBe(target);
       expect(useAppStore.getState().query).toBe("");
       expect(useAppStore.getState().attachedImages).toEqual([image]);
       expect(useAppStore.getState().history[0]).toMatchObject({ type: "llm-ir", ir: target });
@@ -705,30 +711,26 @@ describe("message editing", () => {
   });
 
   it.each([0, 4])(
-    "replaces message %i and its descendants in the trajectory and persisted session",
+    "branches at message %i and keeps subsequent turns on the edited path without deleting history",
     async index => {
       const { protocolCalls } = await bootSession([
         plain("First answer"),
         plain("Second answer"),
         plain("Third answer"),
         plain("Edited answer"),
+        plain("Follow-up answer"),
       ]);
       await waitForNextTurn(() => respond("First"));
       await waitForNextTurn(() => respond("Second"));
       useAppStore.getState().notify("Later notification");
       await waitForNextTurn(() => respond("Third"));
+      const originalId = expectExists(currentLive()?.session.metadata.sessionId);
       const nodes = useAppStore.getState().history;
       const target = nodes.at(index);
       if (target?.type !== "llm-ir" || target.ir.role !== "user") {
         throw new Error("Expected the user message to edit");
       }
-      const image: ImageInfo = {
-        mimeType: "image/png",
-        base64Data: "aW1hZ2U=",
-        dataUrl: "data:image/png;base64,aW1hZ2U=",
-        filePath: "/tmp/edited.png",
-        sizeBytes: 5,
-      };
+      const image = editedImage();
       useAppStore.getState().beginMessageEdit(historyNodeForMessage(target.ir));
       await waitForNextTurn(() => useAppStore.getState().sendMessageEdit("", [image]));
 
@@ -751,6 +753,17 @@ describe("message editing", () => {
       expect(listSessions(process.cwd()).find(row => row.sessionId === sessionId)?.preview).toBe(
         index === 0 ? null : "First",
       );
+
+      useAppStore.getState().notify("On the edited branch");
+      await waitForNextTurn(() => respond("Follow-up"));
+      expect(loadSession(sessionId)?.history).toEqual(useAppStore.getState().history);
+      if (index === 0) {
+        expect(sessionId).not.toBe(originalId);
+        expect(loadSession(originalId)?.history).toEqual(nodes);
+      } else {
+        expect(sessionId).toBe(originalId);
+        expect(dbLlmIrCount(originalId, "Third answer")).toBe(1);
+      }
     },
   );
 
@@ -835,6 +848,33 @@ describe("message editing", () => {
     expect(useAppStore.getState().query).toBe("My changes");
   });
 
+  it("keeps the edited draft if the session is deleted before replacing its root", async () => {
+    const target: UserMessage = { role: "user", content: [{ type: "text", content: "Original" }] };
+    const { initialSessionId } = await hydrateSession(
+      [
+        { type: "llm-ir", ir: target },
+        { type: "llm-ir", ir: assistantMessage({ content: "Answer" }) },
+      ],
+      [],
+    );
+    useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
+    const image = editedImage();
+    useAppStore.setState({ query: "My changes", attachedImages: [image] });
+    expect(deleteSession(initialSessionId)).toBe(true);
+
+    const result = await useAppStore.getState().sendMessageEdit("My changes", [image]);
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining(initialSessionId),
+    });
+    expect(useAppStore.getState().cancelMessageEdit().success).toBe(false);
+    expect(useAppStore.getState()).toMatchObject({
+      messageEdit: null,
+      query: "My changes",
+      attachedImages: [image],
+    });
+  });
+
   it("keeps both saved branches when another writer has added a reply under the edit target", async () => {
     const target: UserMessage = { role: "user", content: [{ type: "text", content: "Question" }] };
     const { session, nodes } = await hydrateSession(
@@ -885,13 +925,7 @@ describe("message editing", () => {
       ],
       [plain("Edited answer")],
     );
-    const image: ImageInfo = {
-      mimeType: "image/png",
-      base64Data: "aW1hZ2U=",
-      dataUrl: "data:image/png;base64,aW1hZ2U=",
-      filePath: "/tmp/edited.png",
-      sizeBytes: 5,
-    };
+    const image = editedImage();
     const draftImage = { ...image, filePath: "/tmp/draft.png" };
     useAppStore.setState({ query: "Unsent draft", attachedImages: [draftImage] });
     useAppStore.getState().beginMessageEdit(historyNodeForMessage(target));
@@ -911,8 +945,8 @@ describe("message editing", () => {
     expect(useAppStore.getState().query).toBe("Edited question");
     expect(useAppStore.getState().attachedImages).toEqual([image]);
     expect(useAppStore.getState().messageEdit).toMatchObject({
-      targetNodeId: historyNodeForMessage(target).nodeId,
-      replacement: null,
+      target: historyNodeForMessage(target),
+      submission: { status: "failed" },
       previousDraft: { query: "Unsent draft" },
     });
     expect(useAppStore.getState().history).toEqual(nodes);

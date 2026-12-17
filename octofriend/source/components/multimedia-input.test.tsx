@@ -45,8 +45,13 @@ it("discards a pasted image after cancelling an edit before the editor unmounts"
     query: "Editing a message",
     attachedImages: [],
     messageEdit: {
-      targetNodeId: 1,
-      replacement: null,
+      target: {
+        type: "llm-ir",
+        ir: { role: "user", content: [{ type: "text", content: "Original" }] },
+        nodeId: 1,
+        modelJson: null,
+      },
+      submission: { status: "editing" },
       previousDraft: { query: "Unsent draft", attachedImages: [] },
     },
   });
@@ -71,7 +76,7 @@ it("discards a pasted image after cancelling an edit before the editor unmounts"
     await act(async () => {
       await attaching;
     });
-    expect(useAppStore.getState().query).toBe("Editing a message");
+    expect(useAppStore.getState().query).toBe("Unsent draft\nEditing a message");
     expect(useAppStore.getState().attachedImages).toEqual([]);
   } finally {
     bytes.mockRestore();

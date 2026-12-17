@@ -378,78 +378,65 @@ function maybeRestoreSessionPreview(
   tx.delete(previews).where(eq(previews.sessionId, sessionId)).run();
 }
 
-export function rewindActiveHistoryPath({
-  session,
-  history,
-  firstDiscardedIndex,
-}: {
-  session: Session;
-  history: readonly HistoryNode[];
-  firstDiscardedIndex: number;
-}): LoadedSession {
-  if (firstDiscardedIndex === history.length) return { session, history };
+type HistoryPathChange = LoadedSession & { firstDiscardedIndex: number };
+
+function retainedHistoryPath(
+  tx: DbTransaction,
+  { session, history, firstDiscardedIndex }: HistoryPathChange,
+) {
+  const { sessionId, cwd, cliArgs } = session.metadata;
+  const saved = sessionId == null ? null : savedSessionEndpoint(tx, sessionId);
+  if (firstDiscardedIndex === history.length) return { session, history, saved };
+
+  const target = history[firstDiscardedIndex];
+  if (target == null || saved == null) throw new Error(MISSING_EDIT_TARGET);
+  const node = tx
+    .select({ treeId: treeNodes.treeId, parentId: treeNodes.parentId })
+    .from(treeNodes)
+    .where(eq(treeNodes.id, target.nodeId))
+    .get();
+  const parentId = history[firstDiscardedIndex - 1]?.nodeId ?? null;
+  if (node?.treeId !== saved.treeId || node.parentId !== parentId) {
+    throw new Error(MISSING_EDIT_TARGET);
+  }
   if (firstDiscardedIndex === 0) {
     // make a new session when the first index of history is discarded
-    return { session: createSession(session.metadata.cwd, session.metadata.cliArgs), history: [] };
+    return { session: createSession(cwd, cliArgs), history: [], saved: null };
   }
-  const endpoint = history[firstDiscardedIndex - 1];
-  if (endpoint == null) throw new Error("Rewind target is missing from history.");
-  const { sessionId } = session.metadata;
-  if (sessionId == null) throw new Error("Rewind target has no saved session.");
-  const retained = history.slice(0, firstDiscardedIndex);
-  db().transaction(tx => {
-    const updated = tx
-      .update(sessions)
-      .set({ endpointNodeId: endpoint.nodeId })
-      .where(eq(sessions.sessionUuid, sessionId))
-      .returning({ id: sessions.id })
-      .get();
-    if (updated == null) throw new SessionNotFoundError(sessionId);
-    maybeRestoreSessionPreview(tx, sessionId, retained);
-  });
-  return { session, history: retained };
+  return { session, history: history.slice(0, firstDiscardedIndex), saved };
 }
 
-export function updateActiveHistoryPath({
-  session,
-  history,
-  firstDiscardedIndex,
-  itemsToInsert,
-  modelJson,
-}: {
-  session: Session;
-  history: readonly HistoryNode[];
-  firstDiscardedIndex: number;
-  itemsToInsert: NonEmptyHistoryItems;
-  modelJson: string;
-}): LoadedSession {
-  if (
-    !Number.isInteger(firstDiscardedIndex) ||
-    firstDiscardedIndex < 0 ||
-    firstDiscardedIndex > history.length
-  ) {
-    throw new Error("Edit target is missing from history.");
+export function rewindActiveHistoryPath(change: HistoryPathChange): LoadedSession {
+  if (change.firstDiscardedIndex === change.history.length) {
+    return { session: change.session, history: change.history };
   }
-  const prefix = history.slice(0, firstDiscardedIndex);
-  const target =
-    firstDiscardedIndex === 0 && history.length > 0
-      ? createSession(session.metadata.cwd, session.metadata.cliArgs)
-      : session;
-  const inserted = insertHistoryItems(target, prefix, itemsToInsert, modelJson);
-  return { session: target, history: [...prefix, ...inserted] };
+  return db().transaction(
+    tx => {
+      const { session, history, saved } = retainedHistoryPath(tx, change);
+      const endpoint = history.at(-1);
+      if (saved != null && endpoint != null) {
+        tx.update(sessions)
+          .set({ endpointNodeId: endpoint.nodeId })
+          .where(eq(sessions.sessionUuid, saved.sessionId))
+          .run();
+        maybeRestoreSessionPreview(tx, saved.sessionId, history);
+      }
+      return { session, history };
+    },
+    { behavior: "immediate" },
+  );
 }
 
-export function insertHistoryItems(
-  session: Session,
-  history: readonly HistoryNode[],
-  itemsToInsert: NonEmptyHistoryItems,
-  modelJson: string,
-): HistoryNode[] {
-  // sessionId is null until the first durable history item is persisted; generate it lazily.
-  const { sessionId, cwd, cliArgs } = session.metadata;
-  const result = db().transaction(tx => {
+export function updateActiveHistoryPath(
+  change: HistoryPathChange & { itemsToInsert: NonEmptyHistoryItems; modelJson: string },
+): LoadedSession {
+  const { itemsToInsert, modelJson } = change;
+  function insert(tx: DbTransaction) {
+    const { session, history, saved } = retainedHistoryPath(tx, change);
+    const { cwd, cliArgs } = session.metadata;
     // we don't create a session tree or uuid until at least one history item is available
-    const { treeId, endpointNodeId } = sessionForHistoryInsert(tx, sessionId, cwd);
+    const treeId =
+      saved?.treeId ?? tx.insert(trees).values({ cwd }).returning({ id: trees.id }).get().id;
     const parentNodeId = history.at(-1)?.nodeId ?? null;
     const launchId = session.launchId ?? createLaunch(tx, cliArgs);
 
@@ -475,25 +462,30 @@ export function insertHistoryItems(
       insertedNodes.push(endpoint);
     }
 
-    const sessionUuid = sessionId ?? crypto.randomUUID();
-    if (sessionId == null) {
+    // sessionId is null until the first durable history item is persisted; generate it lazily.
+    const sessionUuid = saved?.sessionId ?? crypto.randomUUID();
+    if (saved == null) {
       tx.insert(sessions).values({ sessionUuid, endpointNodeId: endpoint.nodeId }).run();
     } else {
       tx.update(sessions)
         .set({ endpointNodeId: endpoint.nodeId })
-        .where(eq(sessions.sessionUuid, sessionId))
+        .where(eq(sessions.sessionUuid, sessionUuid))
         .run();
-      if (parentNodeId !== endpointNodeId) {
-        maybeRestoreSessionPreview(tx, sessionId, history);
+      if (parentNodeId !== saved.endpointNodeId) {
+        maybeRestoreSessionPreview(tx, sessionUuid, history);
       }
     }
     for (const item of itemsToInsert) maybeUpdateSessionPreview(tx, sessionUuid, item);
-    return { sessionUuid, launchId, insertedNodes };
-  });
+    return { session, history, sessionUuid, launchId, insertedNodes };
+  }
 
-  if (sessionId == null) session.metadata = { ...session.metadata, sessionId: result.sessionUuid };
-  session.launchId = result.launchId;
-  return result.insertedNodes;
+  const { session, history, sessionUuid, launchId, insertedNodes } = db().transaction(insert, {
+    behavior: "immediate",
+  });
+  if (session.metadata.sessionId == null)
+    session.metadata = { ...session.metadata, sessionId: sessionUuid };
+  session.launchId = launchId;
+  return { session, history: [...history, ...insertedNodes] };
 }
 
 // Rewrites a persisted LLM IR in place: a growing IR object (a subagent trajectory picking
@@ -515,12 +507,7 @@ export function overwriteLlmIrNode(nodeId: number, ir: OctoIR): Result<null, str
   return ok(null);
 }
 
-function sessionForHistoryInsert(tx: DbTransaction, sessionId: string | null, cwd: string) {
-  if (sessionId == null) {
-    const tree = tx.insert(trees).values({ cwd }).returning({ id: trees.id }).get();
-    return { treeId: tree.id, endpointNodeId: null };
-  }
-
+function savedSessionEndpoint(tx: DbTransaction, sessionId: string) {
   const saved = tx
     .select({ treeId: treeNodes.treeId, endpointNodeId: sessions.endpointNodeId })
     .from(sessions)
@@ -528,7 +515,7 @@ function sessionForHistoryInsert(tx: DbTransaction, sessionId: string | null, cw
     .where(eq(sessions.sessionUuid, sessionId))
     .get();
   if (saved == null) throw new SessionNotFoundError(sessionId);
-  return saved;
+  return { sessionId, ...saved };
 }
 
 function createLaunch(tx: DbTransaction, cliArgs: ParsedCliArgs): number {

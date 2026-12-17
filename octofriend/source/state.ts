@@ -28,16 +28,18 @@ import {
 import {
   createSession,
   hasHistoryItems,
-  MISSING_EDIT_TARGET,
   HistoryNode,
-  HistoryItem,
-  rewindActiveHistoryPath,
   overwriteLlmIrNode,
   endpointModelJson,
+  HistoryItem,
+  type NonEmptyHistoryItems,
+  rewindActiveHistoryPath,
   updateActiveHistoryPath,
   Session,
   SessionNotFoundError,
-  UserMessageNode,
+  MISSING_EDIT_TARGET,
+  type LoadedSession,
+  type UserMessageNode,
 } from "./session-history/index.ts";
 import { serializeModelJson } from "./session-history/model-json.ts";
 import {
@@ -90,8 +92,8 @@ export type LiveTrajectory = {
   exitController: AbortController;
   finished: Promise<void>;
   replaceUserMessage: (
-    targetNodeId: number,
-    replacement: UserMessage,
+    target: UserMessageNode,
+    submission: PendingEdit,
   ) => Promise<MessageEditResult>;
 };
 
@@ -135,7 +137,11 @@ export function userMessageContent(query: string, images?: ImageInfo[]): UserMes
   ];
 }
 
-function messageDraft(content: UserMessage["content"]) {
+const PREVIEW_CHARS = 200;
+
+type MessageDraft = { query: string; attachedImages: ImageInfo[] };
+
+function messageDraft(content: UserMessage["content"]): MessageDraft {
   return {
     query: content
       .filter(part => part.type === "text")
@@ -145,12 +151,19 @@ function messageDraft(content: UserMessage["content"]) {
   };
 }
 
-const PREVIEW_CHARS = 200;
+function combineDrafts(first: MessageDraft, second: MessageDraft): MessageDraft {
+  return {
+    query: [first.query, second.query].filter(part => part !== "").join("\n"),
+    attachedImages: [...first.attachedImages, ...second.attachedImages],
+  };
+}
+
+type PendingEdit = { status: "sending"; replacement: UserMessage };
 
 type MessageEdit = {
-  targetNodeId: number;
-  previousDraft: { query: string; attachedImages: ImageInfo[] };
-  replacement: UserMessage | null;
+  target: UserMessageNode;
+  previousDraft: MessageDraft;
+  submission: { status: "editing" | "failed" } | PendingEdit;
 };
 
 type MessageEditResult = Result<"sent" | "cancelled", string>;
@@ -246,6 +259,22 @@ export function inputFieldAvailable(
   }
 }
 
+function appendAndPersistHistory(
+  sessionMode: LiveSessionMode,
+  prevHistory: readonly HistoryNode[],
+  itemsToInsert: NonEmptyHistoryItems,
+  model: ModelConfig,
+) {
+  const { session, history } = updateActiveHistoryPath({
+    session: sessionMode.session,
+    history: prevHistory,
+    firstDiscardedIndex: prevHistory.length,
+    itemsToInsert,
+    modelJson: serializeModelJson(model),
+  });
+  return { sessionMode: { ...sessionMode, session }, history };
+}
+
 // The inflight mirror belongs to the root conversation; child streams only tick the byte
 // count, so their scopes leave the mirror untouched.
 function updateInflightResponse(
@@ -283,13 +312,17 @@ export const useAppStore = create<UiState>((set, get) => {
     );
   };
 
-  const createTrajectory = (args: {
+  type TrajectoryArgs = {
     history: readonly HistoryNode[];
     config: Config;
     transport: Transport;
     protocol: protocols.Protocol<Backend>;
-    start: { reason: "open" } | { reason: "edit"; previousRun: Promise<void> };
-  }): LiveTrajectory => {
+    start:
+      | { reason: "open"; modelOverride: string | null }
+      | { reason: "edit"; previousRun: Promise<void> };
+  };
+
+  const createTrajectory = (args: TrajectoryArgs): LiveTrajectory => {
     const { history, config, transport, protocol, start } = args;
     const exitController = new AbortController();
     const throttle = throttledBuffer<Partial<UiState>>(300, set);
@@ -337,15 +370,8 @@ export const useAppStore = create<UiState>((set, get) => {
       if (!sessionMode) return;
       // One database transaction for the entire commit; retain every IR's node identity
       // for rewinds and subsequent nested-trajectory overwrites.
-      const previous = get().history;
-      const { session, history } = updateActiveHistoryPath({
-        session: sessionMode.session,
-        history: previous,
-        firstDiscardedIndex: previous.length,
-        itemsToInsert: items,
-        modelJson: serializeModelJson(currentModel()),
-      });
-      set({ sessionMode: { ...sessionMode, session }, history, inflightResponse: null });
+      const updated = appendAndPersistHistory(sessionMode, get().history, items, currentModel());
+      set({ ...updated, inflightResponse: null });
     };
 
     const countTokens: ExecutionModel<Backend>["countTokens"] = async irs =>
@@ -535,11 +561,9 @@ export const useAppStore = create<UiState>((set, get) => {
           if (!sessionMode || exitController.signal.aborted) return;
           if (removed.length > 0) {
             const rewindDraft = (state: UiState) => {
-              const textParts = content?.filter(part => part.type === "text") || [];
-              const images = content?.filter(part => part.type === "image") || [];
+              if (state.messageEdit != null) return {};
               return {
-                query: textParts.map(item => item.content).join(""),
-                attachedImages: images.map(item => item.image),
+                ...messageDraft(content ?? []),
                 inputResetNonce: state.inputResetNonce + 1,
               };
             };
@@ -559,11 +583,11 @@ export const useAppStore = create<UiState>((set, get) => {
               set(state => ({
                 sessionMode: { ...sessionMode, session },
                 history,
-                ...(state.messageEdit == null ? rewindDraft(state) : {}),
+                ...rewindDraft(state),
               }));
             } catch (e) {
               if (!handlePersistenceError(e)) throw e;
-              set(state => (state.messageEdit == null ? rewindDraft(state) : {}));
+              set(rewindDraft);
             }
             return;
           }
@@ -627,10 +651,10 @@ export const useAppStore = create<UiState>((set, get) => {
             // The salvaged queue precedes any in-progress draft, so the draft is appended
             // to it rather than clobbered.
             const draft = state.messageEdit?.previousDraft ?? state;
-            const restoredDraft = {
-              query: [texts.join("\n"), draft.query].filter(part => part !== "").join("\n"),
-              attachedImages: [...images, ...draft.attachedImages],
-            };
+            const restoredDraft = combineDrafts(
+              { query: texts.join("\n"), attachedImages: images },
+              draft,
+            );
             return state.messageEdit == null
               ? restoredDraft
               : { messageEdit: { ...state.messageEdit, previousDraft: restoredDraft } };
@@ -693,10 +717,10 @@ export const useAppStore = create<UiState>((set, get) => {
     return {
       instance,
       exitController,
-      replaceUserMessage: async (targetNodeId, replacement) => {
+      replaceUserMessage: async (target, submission) => {
         const { control } = instance.mode;
         if (control.running) {
-          if (!get().history.some(node => node.nodeId === targetNodeId)) {
+          if (get().history.lastIndexOf(target) < 0) {
             return err(MISSING_EDIT_TARGET);
           }
           const stopped = editInterruption ?? Promise.withResolvers<void>();
@@ -706,58 +730,38 @@ export const useAppStore = create<UiState>((set, get) => {
           }
           await stopped.promise;
         }
-        const { sessionMode: current, messageEdit, history } = get();
+        const current = currentLiveMode();
+        const { messageEdit, history } = get();
         if (
-          messageEdit?.replacement !== replacement ||
-          current.mode !== "live" ||
-          current.trajectory.instance !== instance ||
+          current == null ||
+          messageEdit?.submission !== submission ||
           exitController.signal.aborted
         )
           return ok("cancelled");
-        const firstDiscardedIndex = history.findIndex(node => node.nodeId === targetNodeId);
-        if (firstDiscardedIndex < 0 || current.session.metadata.sessionId == null) {
+        const firstDiscardedIndex = history.lastIndexOf(target);
+        if (firstDiscardedIndex < 0) {
           return err(MISSING_EDIT_TARGET);
         }
-        let edited;
+        let edited: LoadedSession;
         try {
           edited = updateActiveHistoryPath({
             session: current.session,
             history,
             firstDiscardedIndex,
-            itemsToInsert: [{ type: "llm-ir", ir: replacement }],
+            itemsToInsert: [{ type: "llm-ir", ir: submission.replacement }],
             modelJson: serializeModelJson(currentModel()),
           });
         } catch (error) {
           return err(`Could not save the edit: ${errorToString(error)}`);
         }
-        const { session, history: editedHistory } = edited;
         exitController.abort();
-        const trajectory = createTrajectory({
-          history: editedHistory,
+        activateSession({
+          ...edited,
           config: current.config,
           transport,
           protocol,
           start: { reason: "edit", previousRun: current.trajectory.finished },
         });
-        set(state => ({
-          sessionMode: {
-            ...current,
-            session,
-            trajectory,
-            liveMode: {
-              trajectoryMode: trajectory.instance.mode,
-              permissionUi: { type: "idle" },
-              turnState: "initial",
-            },
-          },
-          history: editedHistory,
-          inflightResponse: null,
-          queuedSteering: [],
-          byteCount: 0,
-          ...messageEdit.previousDraft,
-          messageEdit: null,
-          inputResetNonce: state.inputResetNonce + 1,
-        }));
         return ok("sent");
       },
       finished: (async () => {
@@ -777,30 +781,9 @@ export const useAppStore = create<UiState>((set, get) => {
     };
   };
 
-  const swapInto = async (
-    args: BootEnv & {
-      session: Session;
-      history: readonly HistoryNode[];
-      modelOverride: string | null;
-    },
-  ): Promise<void> => {
-    const current = get().sessionMode;
-    if (current.mode !== "booting") {
-      current.trajectory.exitController.abort();
-      await current.trajectory.finished;
-    }
-    // This is for past broken histories loaded from the db
-    const repairedHistory = repairOrphanedToolOutputs(args.history);
-    // Canary builds fail loudly on any remaining pairing violation: after repair, any dangling
-    // tool output is an unknown bug we want to hear about rather than resume around.
-    if (process.env["CANARY_OCTO"] === "1") assertToolCallPairing(repairedHistory);
-    const trajectory = createTrajectory({
-      history: repairedHistory,
-      config: args.config,
-      transport: args.transport,
-      protocol: args.protocol ?? (run as protocols.Protocol<Backend>),
-      start: { reason: "open" },
-    });
+  const activateSession = (args: TrajectoryArgs & { session: Session }) => {
+    const trajectory = createTrajectory(args);
+    const { start } = args;
     set(state => ({
       sessionMode: makeLive({
         session: args.session,
@@ -813,17 +796,44 @@ export const useAppStore = create<UiState>((set, get) => {
           turnState: "initial",
         },
       }),
-      history: repairedHistory,
-      modelOverride: args.modelOverride,
+      history: args.history,
       inflightResponse: null,
       queuedSteering: [],
       byteCount: 0,
-      ...state.messageEdit?.previousDraft,
+      ...(state.messageEdit?.submission.status === "failed"
+        ? combineDrafts(state.messageEdit.previousDraft, state)
+        : state.messageEdit?.previousDraft),
       messageEdit: null,
       inputResetNonce: state.inputResetNonce + 1,
-      sessionHydrationNonce: state.sessionHydrationNonce + 1,
-      sessionAutoNotify: false,
+      ...(start.reason === "open" && {
+        modelOverride: start.modelOverride,
+        sessionHydrationNonce: state.sessionHydrationNonce + 1,
+        sessionAutoNotify: false,
+      }),
     }));
+  };
+
+  const swapInto = async (
+    args: BootEnv & LoadedSession & { modelOverride: string | null },
+  ): Promise<void> => {
+    const current = get().sessionMode;
+    if (current.mode !== "booting") {
+      current.trajectory.exitController.abort();
+      await current.trajectory.finished;
+    }
+    // This is for past broken histories loaded from the db
+    const repairedHistory = repairOrphanedToolOutputs(args.history);
+    // Canary builds fail loudly on any remaining pairing violation: after repair, any dangling
+    // tool output is an unknown bug we want to hear about rather than resume around.
+    if (process.env["CANARY_OCTO"] === "1") assertToolCallPairing(repairedHistory);
+    activateSession({
+      session: args.session,
+      history: repairedHistory,
+      config: args.config,
+      transport: args.transport,
+      protocol: args.protocol ?? run,
+      start: { reason: "open", modelOverride: args.modelOverride },
+    });
   };
 
   const hydrate: SessionControls["hydrate"] = args => {
@@ -958,13 +968,13 @@ export const useAppStore = create<UiState>((set, get) => {
       if (state.messageEdit != null) return err("Another message is already being edited.");
       const { trajectory } = state.sessionMode;
       if (trajectory.exitController.signal.aborted) return err("This conversation has stopped.");
-      if (!state.history.some(node => node.nodeId === target.nodeId)) {
+      if (state.history.lastIndexOf(target) < 0) {
         return err(MISSING_EDIT_TARGET);
       }
       set({
         messageEdit: {
-          targetNodeId: target.nodeId,
-          replacement: null,
+          target,
+          submission: { status: "editing" },
           previousDraft: { query: state.query, attachedImages: state.attachedImages },
         },
         ...messageDraft(target.ir.content),
@@ -974,20 +984,20 @@ export const useAppStore = create<UiState>((set, get) => {
     },
 
     cancelMessageEdit: () => {
-      const { messageEdit, inputResetNonce, history, sessionMode } = get();
+      const state = get();
+      const { messageEdit, inputResetNonce, history, sessionMode } = state;
       if (messageEdit == null) return ok(undefined);
-      if (
-        sessionMode.mode !== "live" ||
-        !history.some(node => node.nodeId === messageEdit.targetNodeId)
-      ) {
-        set({ messageEdit: null, inputResetNonce: inputResetNonce + 1 });
-        return err(`${MISSING_EDIT_TARGET} Your draft has been kept.`);
-      }
+      const missing = sessionMode.mode !== "live" || history.lastIndexOf(messageEdit.target) < 0;
+      const keepDraft = missing || messageEdit.submission.status === "failed";
       set({
         messageEdit: null,
-        ...messageEdit.previousDraft,
+        ...(keepDraft
+          ? combineDrafts(messageEdit.previousDraft, state)
+          : messageEdit.previousDraft),
         inputResetNonce: inputResetNonce + 1,
       });
+      if (missing) return err(`${MISSING_EDIT_TARGET} Your draft has been kept.`);
+      if (keepDraft) return err("The edit could not be saved. Your draft has been kept.");
       return ok(undefined);
     },
 
@@ -996,15 +1006,19 @@ export const useAppStore = create<UiState>((set, get) => {
       if (messageEdit == null || sessionMode.mode !== "live") {
         return err("The message edit is no longer active. Your draft has been kept.");
       }
-      if (messageEdit.replacement != null) return err("This message edit is already being sent.");
+      if (messageEdit.submission.status === "sending")
+        return err("This message edit is already being sent.");
       const trajectory = sessionMode.trajectory;
-      const replacement: UserMessage = { role: "user", content: userMessageContent(query, images) };
-      set({ messageEdit: { ...messageEdit, replacement } });
-      const result = await trajectory.replaceUserMessage(messageEdit.targetNodeId, replacement);
+      const submission: PendingEdit = {
+        status: "sending",
+        replacement: { role: "user", content: userMessageContent(query, images) },
+      };
+      set({ messageEdit: { ...messageEdit, submission } });
+      const result = await trajectory.replaceUserMessage(messageEdit.target, submission);
       if (!result.success) {
         set(state =>
-          state.messageEdit?.replacement === replacement
-            ? { messageEdit: { ...state.messageEdit, replacement: null } }
+          state.messageEdit?.submission === submission
+            ? { messageEdit: { ...state.messageEdit, submission: { status: "failed" } } }
             : state,
         );
       }
@@ -1032,16 +1046,16 @@ export const useAppStore = create<UiState>((set, get) => {
     },
 
     notify: notif => {
-      const { sessionMode, history: previous } = get();
+      const { sessionMode, history } = get();
       if (sessionMode.mode !== "live") return;
-      const { session, history } = updateActiveHistoryPath({
-        session: sessionMode.session,
-        history: previous,
-        firstDiscardedIndex: previous.length,
-        itemsToInsert: [{ type: "notification", content: notif }],
-        modelJson: serializeModelJson(currentModel()),
-      });
-      set({ sessionMode: { ...sessionMode, session }, history });
+      set(
+        appendAndPersistHistory(
+          sessionMode,
+          history,
+          [{ type: "notification", content: notif }],
+          currentModel(),
+        ),
+      );
     },
 
     setUnchained: unchained => {

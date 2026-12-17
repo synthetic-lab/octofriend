@@ -17,6 +17,7 @@ import {
   endpointModelJson,
   listSessions,
   loadSession,
+  MISSING_EDIT_TARGET,
   rewindActiveHistoryPath,
   updateActiveHistoryPath,
   SessionNotFoundError,
@@ -242,6 +243,24 @@ it("keeps both branches after an edit and rewind until the session is deleted", 
 
   expect(deleteSession(sessionId)).toBe(true);
   expect(nodes()).toEqual([]);
+});
+
+it("cannot rewind a session into another conversation's tree", () => {
+  const save = (text: string) =>
+    updateActiveHistoryPath({
+      session: createSession("/test/unrelated-target", LOCAL_CLI_ARGS),
+      history: [],
+      firstDiscardedIndex: 0,
+      itemsToInsert: [userMessage(text), userMessage("Follow-up")],
+      modelJson: TEST_MODEL_JSON,
+    });
+  const { session, history } = save("First");
+  const other = save("Second");
+
+  expect(() =>
+    rewindActiveHistoryPath({ session, history: other.history, firstDiscardedIndex: 1 }),
+  ).toThrow(MISSING_EDIT_TARGET);
+  expect(loadSession(expectExists(session.metadata.sessionId))?.history).toEqual(history);
 });
 
 it("resumes the last tab to write and keeps both branches", () => {
