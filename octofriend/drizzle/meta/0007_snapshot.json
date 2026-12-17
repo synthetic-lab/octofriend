@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "30429591-c37e-45fc-863b-39768e3ecfa6",
+  "id": "28818dba-6a65-4b6c-a59a-ff0c4ad420ef",
   "prevId": "4af3ada5-ab90-4436-9ce8-f6323fcbc18e",
   "tables": {
     "input_history": {
@@ -396,12 +396,12 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "previews_session_id_sessions_session_uuid_fk": {
-          "name": "previews_session_id_sessions_session_uuid_fk",
+        "previews_session_id_trees_name_fk": {
+          "name": "previews_session_id_trees_name_fk",
           "tableFrom": "previews",
-          "tableTo": "sessions",
+          "tableTo": "trees",
           "columnsFrom": ["session_id"],
-          "columnsTo": ["session_uuid"],
+          "columnsTo": ["name"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -619,18 +619,37 @@
           "notNull": true,
           "autoincrement": true
         },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
         "cwd": {
           "name": "cwd",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
         }
       },
       "indexes": {
-        "trees_cwd_idx": {
-          "name": "trees_cwd_idx",
-          "columns": ["cwd"],
+        "trees_name_unique": {
+          "name": "trees_name_unique",
+          "columns": ["name"],
+          "isUnique": true
+        },
+        "trees_cwd_updated_at_idx": {
+          "name": "trees_cwd_updated_at_idx",
+          "columns": ["cwd", "\"updated_at\" DESC"],
           "isUnique": false
         }
       },
@@ -678,6 +697,14 @@
     "columns": {}
   },
   "internal": {
-    "indexes": {}
+    "indexes": {
+      "trees_cwd_updated_at_idx": {
+        "columns": {
+          "\"updated_at\" DESC": {
+            "isExpression": true
+          }
+        }
+      }
+    }
   }
 }

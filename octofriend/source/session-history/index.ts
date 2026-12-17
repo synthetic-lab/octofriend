@@ -72,7 +72,6 @@ export class SessionNotFoundError extends Error {
 }
 
 export function endpointModelJson(history: readonly HistoryNode[]): string | null {
-  // loadSession reads the endpoint and its model JSON in the same query.
   return history.at(-1)?.modelJson ?? null;
 }
 
@@ -101,24 +100,24 @@ export function listSessions(cwd: string): SessionSummary[] {
 
 export function deleteSession(sessionId: string): boolean {
   return db().transaction(tx => {
-    const endpointTree = tx
+    const sessionTreeIdQuery = tx
       .select({ treeId: treeNodes.treeId })
       .from(treeNodes)
       .where(eq(treeNodes.id, sessions.endpointNodeId));
-    const saved = tx
+    const deletedSession = tx
       .delete(sessions)
       .where(eq(sessions.sessionUuid, sessionId))
-      .returning({ treeId: sql<number>`${endpointTree}` })
+      .returning({ treeId: sql<number>`${sessionTreeIdQuery}` })
       .get();
-    if (saved == null) return false;
-    const { treeId } = saved;
-    const otherSession = tx
+    if (deletedSession == null) return false;
+    const { treeId } = deletedSession;
+    const remainingSessionInTree = tx
       .select({ id: sessions.id })
       .from(sessions)
       .innerJoin(treeNodes, eq(treeNodes.id, sessions.endpointNodeId))
       .where(eq(treeNodes.treeId, treeId))
       .get();
-    if (otherSession != null) return true;
+    if (remainingSessionInTree != null) return true;
 
     const sessionLaunches = tx
       .selectDistinct({ id: treeNodes.launchId })
@@ -168,14 +167,14 @@ export function listPreviousSessions(
 }
 
 export function loadSession(sessionId: string): LoadedSession | null {
-  const saved = loadSessionTree(sessionId);
-  if (saved == null) return null;
-  const { tree } = saved.endpoint;
+  const sessionWithTree = loadSessionTree(sessionId);
+  if (sessionWithTree == null) return null;
+  const { tree } = sessionWithTree.endpoint;
 
   const nodesById = new Map<number, SessionTreeNode>();
   for (const node of tree.nodes) nodesById.set(node.id, node);
 
-  const endpointNode = nodesById.get(saved.endpointNodeId);
+  const endpointNode = nodesById.get(sessionWithTree.endpointNodeId);
   if (endpointNode === undefined) return null;
 
   const history: HistoryNode[] = [];
