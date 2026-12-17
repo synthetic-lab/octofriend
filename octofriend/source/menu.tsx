@@ -616,10 +616,11 @@ function ClearConversationConfirm() {
       setMenuMode: state.setMenuMode,
     })),
   );
-  const { notify, newSession } = useAppStore(
+  const { notify, newConversation } = useAppStore(
     useShallow(state => ({
       notify: state.notify,
-      newSession: state.sessionMode.mode === "live" ? state.sessionMode.control.newSession : null,
+      newConversation:
+        state.sessionMode.mode === "live" ? state.sessionMode.control.newConversation : null,
     })),
   );
   const session = useSession();
@@ -630,10 +631,10 @@ function ClearConversationConfirm() {
       confirmLabel="Yes, start new conversation"
       rejectLabel="Never mind, take me back"
       onConfirm={async () => {
-        if (newSession == null) return;
+        if (newConversation == null) return;
         const { cwd, cliArgs } = session.metadata;
         const oldSessionId = session.metadata.sessionId;
-        await newSession(cwd, cliArgs, { config, transport });
+        await newConversation(cwd, cliArgs, { config, transport });
         setMenuMode("main-menu");
         const resumeHint =
           oldSessionId != null

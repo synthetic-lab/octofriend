@@ -257,7 +257,7 @@ async function runMain(opts: {
         transport: opts.transport,
       });
     } else {
-      await store.sessionMode.control.newSession(opts.transport.cwd, opts.parsedCliArgs, {
+      await store.sessionMode.control.newConversation(opts.transport.cwd, opts.parsedCliArgs, {
         config,
         transport: opts.transport,
       });

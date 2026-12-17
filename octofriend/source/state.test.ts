@@ -385,7 +385,7 @@ async function waitForNextTurn(trigger: () => void | Promise<unknown>): Promise<
 async function bootSession(queue: ProtocolQueueItem[]) {
   const transport = new LocalTransport();
   const { protocol, calls } = makeProtocol(queue);
-  const session = await bootControls.newSession(
+  const session = await bootControls.newConversation(
     process.cwd(),
     { kind: "local" },
     {
@@ -509,7 +509,7 @@ describe("boot and response mirror", () => {
     });
     try {
       const { protocol, calls: protocolCalls } = makeProtocol([plain("selected-model response")]);
-      await bootControls.newSession(
+      await bootControls.newConversation(
         process.cwd(),
         { kind: "local" },
         {

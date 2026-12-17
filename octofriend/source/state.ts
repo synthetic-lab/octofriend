@@ -96,7 +96,7 @@ export type BootEnv = {
 
 type SessionControls = {
   hydrate: (args: BootEnv & { session: Session; history: readonly HistoryNode[] }) => Promise<void>;
-  newSession: (cwd: string, cliArgs: ParsedCliArgs, env: BootEnv) => Promise<Session>;
+  newConversation: (cwd: string, cliArgs: ParsedCliArgs, env: BootEnv) => Promise<Session>;
 };
 
 export type LiveSessionMode = {
@@ -679,6 +679,7 @@ export const useAppStore = create<UiState>((set, get) => {
       current.trajectory.exitController.abort();
       await current.trajectory.finished;
     }
+    // This is for past broken histories loaded from the db
     const repairedHistory = repairOrphanedToolOutputs(args.history);
     // Canary builds fail loudly on any remaining pairing violation: after repair, any dangling
     // tool output is an unknown bug we want to hear about rather than resume around.
@@ -719,7 +720,7 @@ export const useAppStore = create<UiState>((set, get) => {
     return swapInto({ ...args, modelOverride: endpointModelJson(args.history) });
   };
 
-  const newSession = async (
+  const newConversation = async (
     cwd: string,
     cliArgs: ParsedCliArgs,
     env: BootEnv,
@@ -742,7 +743,7 @@ export const useAppStore = create<UiState>((set, get) => {
     ...args,
     control: {
       hydrate,
-      newSession,
+      newConversation,
       updateConfig: config => {
         set(state =>
           state.sessionMode.mode !== "live"
@@ -760,7 +761,7 @@ export const useAppStore = create<UiState>((set, get) => {
     notifyOnce: false,
     sessionMode: {
       mode: "booting",
-      control: { hydrate, newSession },
+      control: { hydrate, newConversation },
     },
     inflightResponse: null,
     queuedSteering: [],
