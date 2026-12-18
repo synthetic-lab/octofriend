@@ -275,7 +275,7 @@ async function runMain(opts: {
         updates={await readUpdates()}
         inputHistory={await loadInputHistory()}
       />,
-      { captureCtrlC: true },
+      { captureCtrlC: true, programStatus: true },
     );
 
     const { history, sessionMode } = useAppStore.getState();
