@@ -10,7 +10,11 @@ const converter = compile({
   wordwrap: 130,
 });
 
-export const fetchTool = TOOL_BUILDER.withData<{}>()
+export type FetchToolData = {
+  fetchUrl: (url: string, signal: AbortSignal) => Promise<Response>;
+};
+
+export const fetchTool = TOOL_BUILDER.withData<FetchToolData>()
   .declare({
     name: "fetch",
     description: "Fetches web resources via HTTP/HTTPS. Prefer this to bash-isms like curl/wget",
@@ -26,10 +30,10 @@ output is confusing: otherwise you may download a massive amount of data`,
     }),
   })
   .define(async () => ({
-    async run({ signal, toolCall, model }) {
+    async run({ signal, toolCall, model, data }) {
       const { url, includeMarkup } = toolCall.parsed.arguments;
       try {
-        const response = await fetch(url, { signal });
+        const response = await data.fetchUrl(url, signal);
         const full = await response.text();
         const text = includeMarkup ? full : converter(full);
 

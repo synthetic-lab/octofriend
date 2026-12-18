@@ -24,7 +24,7 @@ it believes your task is, so be precise about what you want and about reasonable
     subagents: ["researcher"] as const,
   })
   .define(async ({ data }) => {
-    if (data.searchConfig == null) return null;
+    if (data.search == null) return null;
     return {
       async run({ toolCall }) {
         return ok({
