@@ -167,18 +167,17 @@ export function listPreviousSessions(
 }
 
 export function loadSession(sessionId: string): LoadedSession | null {
-  const sessionWithTree = loadSessionTree(sessionId);
-  if (sessionWithTree == null) return null;
-  const { tree } = sessionWithTree.endpoint;
+  const endpoint = loadSessionEndpoint(sessionId);
+  if (endpoint == null) return null;
+  const { tree } = endpoint;
 
   const nodesById = new Map<number, SessionTreeNode>();
   for (const node of tree.nodes) nodesById.set(node.id, node);
 
-  const endpointNode = nodesById.get(sessionWithTree.endpointNodeId);
-  if (endpointNode === undefined) return null;
+  let current = nodesById.get(endpoint.id);
+  if (current == null) return null;
 
   const history: HistoryNode[] = [];
-  let current: SessionTreeNode | undefined = endpointNode;
   while (current != null) {
     history.push(historyNodeFromRow(current));
 
@@ -187,7 +186,7 @@ export function loadSession(sessionId: string): LoadedSession | null {
   }
   history.reverse();
 
-  const cliArgs = cliArgsFromRow(endpointNode);
+  const cliArgs = cliArgsFromRow(endpoint);
   return {
     session: {
       metadata: {
@@ -201,31 +200,52 @@ export function loadSession(sessionId: string): LoadedSession | null {
   };
 }
 
-function loadSessionTree(sessionId: string) {
+function sessionPathNodeIds(sessionId: string) {
+  const database = db();
+  const columns = { id: treeNodes.id, parentId: treeNodes.parentId };
+  const endpoint = database
+    .select(columns)
+    .from(treeNodes)
+    .innerJoin(sessions, eq(sessions.endpointNodeId, treeNodes.id))
+    .where(eq(sessions.sessionUuid, sessionId));
+
+  const path = database.$with("session_path"); // Name the recursive CTE.
+  const child = path.as(endpoint); // Use the endpoint's columns for the self-reference.
+  const parents = database // Follow each node's parent link.
+    .select(columns)
+    .from(treeNodes)
+    .innerJoin(child, eq(treeNodes.id, child.parentId));
+  const sessionPath = path.as(endpoint.unionAll(parents));
+  return database.with(sessionPath).select({ id: sessionPath.id }).from(sessionPath);
+}
+
+function loadSessionEndpoint(sessionId: string) {
   return db()
     .query.sessions.findFirst({
       where: (table, { eq }) => eq(table.sessionUuid, sessionId),
-      columns: { endpointNodeId: true },
+      columns: {},
       with: {
         endpoint: {
-          columns: {},
+          columns: { id: true },
           with: {
+            launch: {
+              columns: {},
+              with: { local: true, docker: true },
+            },
             tree: {
+              columns: { cwd: true },
               with: {
                 nodes: {
+                  columns: { id: true, parentId: true },
+                  where: inArray(treeNodes.id, sessionPathNodeIds(sessionId)),
                   with: {
                     historyItem: {
+                      columns: { modelJson: true },
                       with: {
                         requestFailedItem: true,
                         compactionFailedItem: true,
                         notification: true,
                         llmIr: true,
-                      },
-                    },
-                    launch: {
-                      with: {
-                        local: true,
-                        docker: true,
                       },
                     },
                   },
@@ -236,10 +256,11 @@ function loadSessionTree(sessionId: string) {
         },
       },
     })
-    .sync();
+    .sync()?.endpoint;
 }
 
-type SessionTree = NonNullable<ReturnType<typeof loadSessionTree>>["endpoint"]["tree"];
+type SessionEndpoint = NonNullable<ReturnType<typeof loadSessionEndpoint>>;
+type SessionTree = SessionEndpoint["tree"];
 type SessionTreeNode = SessionTree["nodes"][number];
 
 function historyNodeFromRow(node: SessionTreeNode): HistoryNode {
@@ -270,7 +291,7 @@ function historyNodeFromRow(node: SessionTreeNode): HistoryNode {
   throw new Error(`History node ${node.id} has no payload.`);
 }
 
-function cliArgsFromRow(node: SessionTreeNode): ParsedCliArgs {
+function cliArgsFromRow(node: SessionEndpoint): ParsedCliArgs {
   const { local, docker } = node.launch;
   if (local != null) {
     return {

@@ -262,6 +262,7 @@ it("resumes the last tab to write and keeps both branches", () => {
   const { history: original } = append(tabA, [], [userMessage("First"), userMessage("Second")]);
   const sessionId = expectExists(tabA.metadata.sessionId);
   const tabB = expectExists(loadSession(sessionId));
+  tabB.session.metadata.cliArgs = { kind: "docker-connect", target: "second-tab" };
 
   const { history: prefix } = rewindActiveHistoryPath({
     session: tabA,
@@ -276,7 +277,9 @@ it("resumes the last tab to write and keeps both branches", () => {
   expect(unchanged).toEqual(tabB.history);
   expect(loadSession(sessionId)?.history).toEqual(prefix);
   const { history: continued } = append(tabB.session, tabB.history, [userMessage("From B")]);
-  expect(loadSession(sessionId)?.history).toEqual(continued);
+  const resumed = expectExists(loadSession(sessionId));
+  expect(resumed.history).toEqual(continued);
+  expect(resumed.session.metadata.cliArgs).toEqual(tabB.session.metadata.cliArgs);
   const { history: edited } = append(tabA, prefix, [userMessage("From A")]);
   expect(loadSession(sessionId)?.history).toEqual(edited);
 
@@ -285,7 +288,9 @@ it("resumes the last tab to write and keeps both branches", () => {
     history: continued,
     firstDiscardedIndex: original.length,
   });
-  expect(loadSession(sessionId)?.history).toEqual(rewound);
+  const afterRewind = expectExists(loadSession(sessionId));
+  expect(afterRewind.history).toEqual(rewound);
+  expect(afterRewind.session.metadata.cliArgs).toEqual(LOCAL_CLI_ARGS);
   expect(listSessions(cwd).map(row => row.preview)).toEqual(["Second"]);
   const nodes = db()
     .select({ id: treeNodes.id, parentId: treeNodes.parentId })
