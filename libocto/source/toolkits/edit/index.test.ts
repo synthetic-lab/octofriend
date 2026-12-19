@@ -192,6 +192,32 @@ describe("edit tool", () => {
     );
   });
 
+  it("matches a multi-line search against a CRLF file and keeps CRLF endings", async () => {
+    // Windows checkouts of text files use CRLF, while models always emit LF in the search string
+    const signal = new AbortController().signal;
+    const transport = createTransport({
+      "/repo/crlf.ts": "const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n",
+    });
+    const tool = await createEditTool(transport);
+
+    const result = await tool.run({
+      signal,
+      transport,
+      toolCall: editToolCall({
+        filePath: "crlf.ts",
+        search: "const a = 1;\nconst b = 2;",
+        replace: "const a = 10;\nconst b = 20;",
+      }),
+      model,
+      data: {},
+    });
+
+    expect(result.success).toBe(true);
+    await expect(transport.readFile(signal, "crlf.ts", "utf8")).resolves.toEqual(
+      ok("const a = 10;\r\nconst b = 20;\r\nconst c = 3;\r\n"),
+    );
+  });
+
   it("writes replacements containing $-patterns literally", async () => {
     const signal = new AbortController().signal;
     const transport = createTransport({ "/repo/dollar.txt": "old contents" });

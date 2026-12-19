@@ -103,7 +103,19 @@ async function runEdit({
 }) {
   const validation = await validateDiff({ transport, signal, path, file, diff });
   if (!validation.success) return validation;
-  return ok(file.replace(diff.search, () => diff.replace));
+  const { search, replace } = matchLineEndings(file, diff);
+  return ok(file.replace(search, () => replace));
+}
+
+// Models emit "\n" even when the file on disk uses CRLF, so a multi-line search never matches
+// byte-for-byte. Fall back to CRLF line endings for both sides, so the replacement doesn't
+// introduce mixed endings either.
+function matchLineEndings(file: string, diff: { search: string; replace: string }) {
+  if (file.includes(diff.search) || !file.includes("\r\n")) return diff;
+  const toCrlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
+  const search = toCrlf(diff.search);
+  if (!file.includes(search)) return diff;
+  return { search, replace: toCrlf(diff.replace) };
 }
 
 async function validateDiff({
@@ -119,7 +131,7 @@ async function validateDiff({
   file: string;
   diff: t.GetType<typeof ArgumentsSchema>;
 }) {
-  if (!file.includes(diff.search)) {
+  if (!file.includes(matchLineEndings(file, diff).search)) {
     const isOutdated = await fileTracker.isOutdated(transport, signal, path);
     if (!isOutdated.success) return isOutdated;
     if (isOutdated.data) return err(FILE_OUTDATED_ERROR_MESSAGE);
