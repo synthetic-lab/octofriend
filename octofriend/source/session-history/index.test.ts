@@ -17,6 +17,7 @@ import {
   endpointModelJson,
   listSessions,
   loadSession,
+  MISSING_EDIT_TARGET,
   rewindActiveHistoryPath,
   updateActiveHistoryPath,
   SessionNotFoundError,
@@ -242,6 +243,24 @@ it("keeps both branches after an edit and rewind until the session is deleted", 
 
   expect(deleteSession(sessionId)).toBe(true);
   expect(nodes()).toEqual([]);
+});
+
+it("cannot rewind a session into another conversation's tree", () => {
+  const save = (text: string) =>
+    updateActiveHistoryPath({
+      session: createSession("/test/unrelated-target", LOCAL_CLI_ARGS),
+      history: [],
+      firstDiscardedIndex: 0,
+      itemsToInsert: [userMessage(text), userMessage("Follow-up")],
+      modelJson: TEST_MODEL_JSON,
+    });
+  const { session, history } = save("First");
+  const other = save("Second");
+
+  expect(() =>
+    rewindActiveHistoryPath({ session, history: other.history, firstDiscardedIndex: 1 }),
+  ).toThrow(MISSING_EDIT_TARGET);
+  expect(loadSession(expectExists(session.metadata.sessionId))?.history).toEqual(history);
 });
 
 it("resumes the last tab to write and keeps both branches", () => {
@@ -516,6 +535,36 @@ it("starts a new session for a root edit after a concurrent writer extends the o
   expect(editedSessionId).not.toBe(originalSessionId);
   expect(loadSession(originalSessionId)?.history).toEqual(otherHistory);
   expect(loadSession(editedSessionId)?.history).toEqual(edited);
+});
+
+it("branches from a message with more than a thousand saved descendants", () => {
+  const session = createSession("/test/long-edit", LOCAL_CLI_ARGS);
+  const { history } = updateActiveHistoryPath({
+    session,
+    history: [],
+    firstDiscardedIndex: 0,
+    itemsToInsert: [
+      userMessage("Original"),
+      ...Array.from(
+        { length: 1200 },
+        (): HistoryItem => ({ type: "notification", content: "Later" }),
+      ),
+    ],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const originalSessionId = session.metadata.sessionId!;
+  const { session: editedSession, history: edited } = updateActiveHistoryPath({
+    session,
+    history,
+    firstDiscardedIndex: 0,
+    itemsToInsert: [userMessage("Edited")],
+    modelJson: TEST_MODEL_JSON,
+  });
+  const sessionId = expectExists(editedSession.metadata.sessionId);
+  expect(sessionId).not.toBe(originalSessionId);
+  expect(edited).toHaveLength(1);
+  expect(loadSession(originalSessionId)?.history).toEqual(history);
+  expect(loadSession(sessionId)?.history).toEqual(edited);
 });
 
 describe("model identifiers", () => {

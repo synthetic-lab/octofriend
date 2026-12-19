@@ -32,6 +32,9 @@ import {
   SUBAGENT_ACTIVITY_COLOR,
   SUBTLE_SCROLLBAR_COLOR,
   THOUGHTBOX_COLOR,
+  USER_MESSAGE_ACTION_BACKGROUND_COLOR,
+  USER_MESSAGE_ACTION_HOVER_BACKGROUND_COLOR,
+  USER_MESSAGE_HOVER_BACKGROUND_COLOR,
   useColor,
   useUnchained,
 } from "./theme.ts";
@@ -69,7 +72,11 @@ import {
   MAX_RETRY_COUNT,
 } from "./state.ts";
 import type { octoAgent, OctoIR } from "./ir/octo-ir.ts";
-import type { HistoryNode } from "./session-history/index.ts";
+import {
+  MISSING_EDIT_TARGET,
+  type HistoryNode,
+  type UserMessageNode,
+} from "./session-history/index.ts";
 import { tryDeserializeModelJson } from "./session-history/model-json.ts";
 import { Octo } from "./components/octo.tsx";
 import Spinner from "./components/spinner.tsx";
@@ -78,6 +85,7 @@ import Shimmer from "./components/shimmer.tsx";
 import { Menu } from "./menu.tsx";
 import { type SyntheticModel } from "./synthetic-models.ts";
 import { Modal } from "./components/modal.tsx";
+import { MessageActionModal } from "./components/message-action-modal.tsx";
 import SelectInput from "./components/selection/select-input.tsx";
 import { IndicatorComponent } from "./components/select.tsx";
 import { displayLog } from "./logger.ts";
@@ -111,7 +119,7 @@ import { CwdContext, useCwd } from "./hooks/use-cwd.tsx";
 import { useTerminalFocus } from "./hooks/use-terminal-focus.ts";
 import { LspToolRenderer } from "./components/lsp-tool-renderer.tsx";
 import { CustomAuthFlow } from "./components/add-model-flow.tsx";
-import { Span, useAnimation, useApp } from "paintcannon-react";
+import { Button, Span, useAnimation, useApp } from "paintcannon-react";
 import { useKeyboard } from "./hooks/use-keyboard.ts";
 import { useShimmerlock } from "./hooks/use-shimmerlock.ts";
 import { InputDisabledProvider } from "./hooks/use-input-disabled.tsx";
@@ -264,6 +272,8 @@ function AppContent({
     }
   }, [isKeyboardScrollActive, keyboardScrollTime]);
   const [currConfig, setCurrConfig] = useState(config);
+  const [messageActionsTarget, setMessageActionsTarget] = useState<UserMessageNode | null>(null);
+  const closeMessageActions = useCallback(() => setMessageActionsTarget(null), []);
   const {
     history,
     sessionMode,
@@ -277,6 +287,7 @@ function AppContent({
     query,
     queuedSteering,
     unchained,
+    editTarget,
   } = useAppStore(
     useShallow(state => ({
       history: state.history,
@@ -291,6 +302,7 @@ function AppContent({
       query: state.query,
       queuedSteering: state.queuedSteering,
       unchained: state.unchained,
+      editTarget: state.messageEdit?.target ?? null,
     })),
   );
   const [tempNotification, setTempNotification] = useState<string | null>(
@@ -354,6 +366,15 @@ function AppContent({
   const liveMirror = sessionMode.mode === "live" ? sessionMode.liveMode : null;
   const trajectoryMode = liveMirror?.trajectoryMode ?? null;
   const permissionUiType = liveMirror?.permissionUi.type ?? null;
+  const isEditingMessage = editTarget != null;
+  const editTargetIndex = useMemo(
+    () => (editTarget == null ? null : history.lastIndexOf(editTarget)),
+    [history, editTarget],
+  );
+  const canEditMessage =
+    trajectoryMode != null && trajectoryMode.mode !== "aborted" && !isEditingMessage && !isMenuOpen;
+  const openMessageActions = canEditMessage ? setMessageActionsTarget : null;
+  useEffect(closeMessageActions, [closeMessageActions, sessionHydrationNonce, canEditMessage]);
   useLayoutEffect(() => {
     scrollTranscriptToBottom();
   }, [
@@ -395,7 +416,7 @@ function AppContent({
           <ConfigContext.Provider value={currConfig}>
             <TransportContext.Provider value={transport}>
               <CwdContext.Provider value={cwd}>
-                <InputDisabledProvider disabled={isMenuOpen}>
+                <InputDisabledProvider disabled={isMenuOpen || messageActionsTarget != null}>
                   <ExitOnDoubleCtrlC>
                     <InputPriorityProvider>
                       <UnchainedShiftTabHandler setTempNotification={setTempNotification} />
@@ -457,19 +478,24 @@ function AppContent({
                               <TranscriptHistory
                                 rootRef={transcriptRef}
                                 history={history}
+                                editTargetIndex={editTargetIndex}
                                 trajectory={sessionMode.trajectory.instance}
                                 trajectoryMode={trajectoryMode}
+                                onMessageActions={openMessageActions}
                               />
-                              {(trajectoryMode?.mode === "responding" ||
-                                trajectoryMode?.mode === "compacting") &&
+                              {!isEditingMessage &&
+                                (trajectoryMode?.mode === "responding" ||
+                                  trajectoryMode?.mode === "compacting") &&
                                 inflightResponse != null &&
                                 (inflightResponse.reasoningContent || inflightResponse.content) && (
                                   <MessageDisplay
                                     item={inflightResponse}
                                     trajectory={sessionMode.trajectory.instance}
+                                    onMessageActions={null}
                                   />
                                 )}
-                              {liveMirror != null &&
+                              {!isEditingMessage &&
+                                liveMirror != null &&
                                 liveMirror.trajectoryMode.root &&
                                 isToolTrajectoryMode(liveMirror.trajectoryMode) && (
                                   <ToolRequestsRenderer
@@ -495,6 +521,9 @@ function AppContent({
                             </TerminalFlex>
                           </TerminalFlex>
                         </TerminalFlex>
+                        {editTargetIndex === -1 && (
+                          <Span style={{ color: "red" }}>{MISSING_EDIT_TARGET}</Span>
+                        )}
                         {sessionMode.mode === "lost" ? (
                           <SessionLostScreen
                             sessionId={sessionMode.sessionId}
@@ -521,6 +550,12 @@ function AppContent({
                     </SessionContext.Provider>
                   </Modal>
                 )}
+                {canEditMessage && messageActionsTarget != null && (
+                  <MessageActionModal
+                    message={messageActionsTarget}
+                    onClose={closeMessageActions}
+                  />
+                )}
               </CwdContext.Provider>
             </TransportContext.Provider>
           </ConfigContext.Provider>
@@ -533,34 +568,50 @@ function AppContent({
 function TranscriptHistory({
   rootRef,
   history,
+  editTargetIndex,
   trajectory,
   trajectoryMode,
+  onMessageActions,
 }: {
   rootRef: React.RefObject<DivElement | null>;
   history: readonly HistoryNode[];
+  editTargetIndex: number | null;
   trajectory: LiveTrajectory["instance"];
   trajectoryMode: TrajectoryMode<typeof octoAgent> | null;
+  onMessageActions: ((message: UserMessageNode) => void) | null;
 }) {
   const { staticHistory, liveHistory } = useMemo(() => {
+    const visibleHistory =
+      editTargetIndex == null || editTargetIndex < 0 ? history : history.slice(0, editTargetIndex);
     // An active subagent is already in history, and notifications can follow it. Leave
     // that entire suffix outside the fixed-height virtualizer without reordering it.
-    const firstDynamic = history.findIndex(
+    const firstDynamic = visibleHistory.findIndex(
       item =>
         item.type === "llm-ir" &&
         item.ir.role === "subagent-trajectory" &&
         trajectory.inspectSubagentTrajectory(item.ir).type === "in-progress",
     );
-    const split = firstDynamic < 0 ? history.length : firstDynamic;
-    return { staticHistory: history.slice(0, split), liveHistory: history.slice(split) };
-  }, [history, trajectory, trajectoryMode]);
+    const split = firstDynamic < 0 ? visibleHistory.length : firstDynamic;
+    return {
+      staticHistory: visibleHistory.slice(0, split),
+      liveHistory: visibleHistory.slice(split),
+    };
+  }, [history, editTargetIndex, trajectory, trajectoryMode]);
 
   return (
     <>
       <VirtualizedItems items={staticHistory} getKey={historyItemKey} rootRef={rootRef}>
-        {item => <MessageDisplay item={item} trajectory={trajectory} />}
+        {item => (
+          <MessageDisplay item={item} trajectory={trajectory} onMessageActions={onMessageActions} />
+        )}
       </VirtualizedItems>
       {liveHistory.map(item => (
-        <MessageDisplay item={item} trajectory={trajectory} key={item.nodeId} />
+        <MessageDisplay
+          item={item}
+          trajectory={trajectory}
+          onMessageActions={onMessageActions}
+          key={item.nodeId}
+        />
       ))}
     </>
   );
@@ -630,6 +681,7 @@ function BottomBar({
   }, [tempNotification]);
   const unchained = useUnchained();
   const queuedSteering = useAppStore(state => state.queuedSteering);
+  const isEditingMessage = useAppStore(state => state.messageEdit != null);
   const showMenuHint = !isWorkingMode(liveMode.trajectoryMode, liveMode.permissionUi);
   const hudCollapsed = isHudCollapsed(liveMode);
   const hudLayout = useHudLayout(syntheticModels);
@@ -652,7 +704,11 @@ function BottomBar({
           }}
         >
           <QueuedSteeringPreview queued={queuedSteering} hudCollapsed={hudCollapsed} />
-          <WorkingBanner liveMode={liveMode} hudCollapsed={hudCollapsed} />
+          <WorkingBanner
+            liveMode={liveMode}
+            hudCollapsed={hudCollapsed}
+            editing={isEditingMessage}
+          />
         </TerminalFlex>
         <Hud layout={hudLayout} collapsed={hudCollapsed} />
         <TerminalFlex
@@ -666,7 +722,11 @@ function BottomBar({
             justifyContent: "flex-end",
           }}
         >
-          {showMenuHint && <Span style={{ color: "gray" }}>(Ctrl+p to enter the menu)</Span>}
+          {(isEditingMessage || showMenuHint) && (
+            <Span style={{ color: "gray" }}>
+              {isEditingMessage ? "Press ESC to cancel edit." : "(Ctrl+p to enter the menu)"}
+            </Span>
+          )}
         </TerminalFlex>
       </TerminalFlex>
       <BottomBarContent
@@ -768,16 +828,13 @@ function QueuedSteeringPreview({
 
 function useInputMode({
   vimEnabled,
-  trajectoryMode,
-  permissionUi,
+  inputAvailable,
   inputResetNonce,
 }: {
   vimEnabled: boolean;
-  trajectoryMode: TrajectoryMode<typeof octoAgent>;
-  permissionUi: PermissionUiState;
+  inputAvailable: boolean;
   inputResetNonce: number;
 }) {
-  const inputAvailable = inputFieldAvailable(trajectoryMode, permissionUi);
   const [vimMode, setVimMode] = useState<VimMode>("INSERT");
 
   useEffect(() => {
@@ -808,9 +865,11 @@ function isWorkingMode(
 function WorkingBanner({
   liveMode,
   hudCollapsed,
+  editing,
 }: {
   liveMode: LiveMirror;
   hudCollapsed: boolean;
+  editing: boolean;
 }) {
   const textOffset = useHudTextOffset(hudCollapsed);
   const { trajectoryMode, permissionUi } = liveMode;
@@ -857,14 +916,7 @@ function WorkingBanner({
             ⇩ {byteCount} bytes
           </Span>
         )}
-        <Span> </Span>
-        <Span
-          style={{
-            color: "gray",
-          }}
-        >
-          (Press ESC to interrupt)
-        </Span>
+        {!editing && <Span style={{ color: "gray" }}> (Press ESC to interrupt)</Span>}
       </TerminalFlex>
     </TerminalFlex>
   );
@@ -881,6 +933,7 @@ function BottomBarContent({
 }) {
   const config = useConfig();
   const model = useModel();
+  const showToast = useToast();
   const { trajectoryMode, permissionUi } = liveMode;
   const {
     inputResetNonce,
@@ -891,6 +944,9 @@ function BottomBarContent({
     addAttachedImage,
     removeLastAttachedImage,
     clearAttachedImages,
+    messageEdit,
+    cancelMessageEdit,
+    sendMessageEdit,
   } = useAppStore(
     useShallow(state => ({
       inputResetNonce: state.inputResetNonce,
@@ -901,18 +957,23 @@ function BottomBarContent({
       addAttachedImage: state.addAttachedImage,
       removeLastAttachedImage: state.removeLastAttachedImage,
       clearAttachedImages: state.clearAttachedImages,
+      messageEdit: state.messageEdit,
+      cancelMessageEdit: state.cancelMessageEdit,
+      sendMessageEdit: state.sendMessageEdit,
     })),
   );
 
   const { inputMode, setVimMode, inputSubmitted } = useInputMode({
     vimEnabled: !!config.vimEmulation?.enabled,
-    trajectoryMode,
-    permissionUi,
+    inputAvailable: messageEdit != null || inputFieldAvailable(trajectoryMode, permissionUi),
     inputResetNonce,
   });
-
+  const handleImageAttach = useCallback(
+    (image: ImageInfo) => addAttachedImage(image, inputResetNonce),
+    [addAttachedImage, inputResetNonce],
+  );
   useCtrlC(() => {
-    if (inputMode.kind === "vim") return;
+    if (inputMode.kind === "vim" || messageEdit?.submission.status === "sending") return;
     setQuery("");
   });
   useKeyboard(event => {
@@ -921,6 +982,12 @@ function BottomBarContent({
       // Vim INSERT mode: Esc ONLY returns to NORMAL (no menu, no abort)
       if (inputMode.kind === "vim" && inputMode.mode === "INSERT") {
         setVimMode("NORMAL");
+        return;
+      }
+      if (messageEdit != null) {
+        event.preventDefault();
+        const result = cancelMessageEdit();
+        if (!result.success) showToast(<Span style={{ color: "red" }}>{result.error}</Span>);
         return;
       }
       // Never interrupt at a permission prompt: ESC only navigates the prompt itself;
@@ -952,15 +1019,16 @@ function BottomBarContent({
     }
   });
   const onSubmit = useCallback(
-    (submittedQuery?: string, images?: ImageInfo[]) => {
-      const finalQuery = submittedQuery ?? query;
-      inputSubmitted();
-      setQuery("");
-      if (permissionUi.type === "awaiting-steering") {
-        permissionUi.rejectionTx.commitRejection(userMessageContent(finalQuery, images));
+    async (submittedQuery: string, images: ImageInfo[]) => {
+      if (messageEdit != null) {
+        inputSubmitted();
+        const result = await sendMessageEdit(submittedQuery, images);
+        if (!result.success) showToast(<Span style={{ color: "red" }}>{result.error}</Span>);
         return;
       }
-      if (
+      if (permissionUi.type === "awaiting-steering") {
+        permissionUi.rejectionTx.commitRejection(userMessageContent(submittedQuery, images));
+      } else if (
         trajectoryMode.mode === "ready-for-request" ||
         trajectoryMode.mode === "responding" ||
         trajectoryMode.mode === "compacting" ||
@@ -970,7 +1038,7 @@ function BottomBarContent({
         trajectoryMode.mode === "tool-call" ||
         trajectoryMode.mode === "running-tool"
       ) {
-        void trajectoryMode.control.enqueueSteering(userMessageContent(finalQuery, images));
+        void trajectoryMode.control.enqueueSteering(userMessageContent(submittedQuery, images));
       } else {
         const _:
           | "tool-call-permission"
@@ -980,26 +1048,33 @@ function BottomBarContent({
           | "rate-limit-error"
           | "auth-error"
           | "aborted" = trajectoryMode.mode;
+        return;
       }
+      inputSubmitted();
+      setQuery("");
+      clearAttachedImages();
     },
-    [query, permissionUi, trajectoryMode, setQuery, inputSubmitted],
+    [
+      permissionUi,
+      trajectoryMode,
+      setQuery,
+      clearAttachedImages,
+      inputSubmitted,
+      messageEdit,
+      sendMessageEdit,
+      showToast,
+    ],
   );
-  if (
-    isActiveMode(trajectoryMode.mode) ||
-    (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
-  ) {
-    return (
-      <TerminalFlex
-        style={{
-          flexDirection: "column",
-        }}
-      >
+  const editor = (
+    <TerminalFlex style={{ flexDirection: "column" }}>
+      <InputDisabledProvider disabled={messageEdit?.submission.status === "sending"}>
         <MultimediaInput
+          key={inputResetNonce}
           inputHistory={inputHistory}
           value={query}
           onChange={setQuery}
           attachedImages={attachedImages}
-          addAttachedImage={addAttachedImage}
+          addAttachedImage={handleImageAttach}
           removeLastAttachedImage={removeLastAttachedImage}
           clearAttachedImages={clearAttachedImages}
           onSubmit={onSubmit}
@@ -1007,9 +1082,16 @@ function BottomBarContent({
           setVimMode={setVimMode}
           modalities={model.modalities}
         />
-        <VimModeIndicator inputMode={inputMode} />
-      </TerminalFlex>
-    );
+      </InputDisabledProvider>
+      <VimModeIndicator inputMode={inputMode} />
+    </TerminalFlex>
+  );
+  if (
+    messageEdit != null ||
+    isActiveMode(trajectoryMode.mode) ||
+    (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
+  ) {
+    return editor;
   }
   if (trajectoryMode.mode === "payment-error") {
     return (
@@ -1050,28 +1132,7 @@ function BottomBarContent({
     return null;
   }
   const _: "ready-for-request" | "tool-call-permission" | "aborted" = trajectoryMode.mode;
-  return (
-    <TerminalFlex
-      style={{
-        flexDirection: "column",
-      }}
-    >
-      <MultimediaInput
-        inputHistory={inputHistory}
-        value={query}
-        onChange={setQuery}
-        attachedImages={attachedImages}
-        addAttachedImage={addAttachedImage}
-        removeLastAttachedImage={removeLastAttachedImage}
-        clearAttachedImages={clearAttachedImages}
-        onSubmit={onSubmit}
-        inputMode={inputMode}
-        setVimMode={setVimMode}
-        modalities={model.modalities}
-      />
-      <VimModeIndicator inputMode={inputMode} />
-    </TerminalFlex>
-  );
+  return editor;
 }
 function AuthErrorScreen({
   model,
@@ -1760,26 +1821,140 @@ function historyItemKey(item: HistoryNode): number {
   return item.nodeId;
 }
 
+function isUserMessageNode(item: HistoryNode | InflightResponseType): item is UserMessageNode {
+  return item.type === "llm-ir" && item.ir.role === "user";
+}
+
 const MessageDisplay = React.memo(
   ({
     item,
     trajectory,
+    onMessageActions,
   }: {
     item: HistoryNode | InflightResponseType;
     trajectory: LiveTrajectory["instance"];
+    onMessageActions: ((message: UserMessageNode) => void) | null;
   }) => {
+    const message = isUserMessageNode(item) ? item : null;
+    const content = <MessageDisplayInner item={item} trajectory={trajectory} />;
+    if (message != null && onMessageActions != null) {
+      return (
+        <UserMessageRow message={message} onMessageActions={onMessageActions}>
+          {content}
+        </UserMessageRow>
+      );
+    }
     return (
       <TerminalFlex
         style={{
           flexDirection: "column",
           paddingRight: 4,
+          marginTop: message != null ? 1 : undefined,
+          marginBottom: message != null ? 1 : undefined,
         }}
       >
-        <MessageDisplayInner item={item} trajectory={trajectory} />
+        {content}
       </TerminalFlex>
     );
   },
 );
+function UserMessageRow({
+  message,
+  onMessageActions,
+  children,
+}: {
+  message: UserMessageNode;
+  onMessageActions: (message: UserMessageNode) => void;
+  children: React.ReactNode;
+}) {
+  const [hoverTarget, setHoverTarget] = useState<"message" | "actions" | null>(null);
+  const hoverMessage = useCallback(() => setHoverTarget("message"), []);
+  const hoverActions = useCallback(() => setHoverTarget("actions"), []);
+  const leaveMessage = useCallback(() => setHoverTarget(null), []);
+  const openActions = useCallback(() => onMessageActions(message), [message, onMessageActions]);
+  const actionBackgroundColor =
+    hoverTarget === "actions"
+      ? USER_MESSAGE_ACTION_HOVER_BACKGROUND_COLOR
+      : USER_MESSAGE_ACTION_BACKGROUND_COLOR;
+  const visibility = hoverTarget == null ? "hidden" : "visible";
+  return (
+    <TerminalFlex
+      onMouseEnter={hoverMessage}
+      onMouseLeave={leaveMessage}
+      style={{ position: "relative", flexDirection: "column", paddingRight: 3 }}
+    >
+      <TerminalFlex
+        style={{
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 3,
+          border: "chunky-rounded",
+          borderColor: USER_MESSAGE_HOVER_BACKGROUND_COLOR,
+          backgroundColor: USER_MESSAGE_HOVER_BACKGROUND_COLOR,
+          visibility,
+        }}
+      />
+      <TerminalFlex
+        style={{
+          position: "relative",
+          flexDirection: "column",
+          paddingRight: 7,
+          marginTop: 1,
+          marginBottom: 1,
+          backgroundColor: hoverTarget == null ? undefined : USER_MESSAGE_HOVER_BACKGROUND_COLOR,
+        }}
+      >
+        {children}
+      </TerminalFlex>
+      <TerminalFlex
+        style={{ position: "absolute", right: 2, top: 0, width: 9, height: 1, visibility }}
+      >
+        <TerminalFlex
+          style={{
+            width: 3,
+            height: 1,
+            flexShrink: 0,
+            backgroundColor: actionBackgroundColor,
+            transition: "background-color 120ms ease-out",
+          }}
+        >
+          <TerminalFlex
+            style={{
+              flexGrow: 1,
+              borderRight: "pill",
+              borderColor: USER_MESSAGE_HOVER_BACKGROUND_COLOR,
+              backgroundColor: USER_MESSAGE_HOVER_BACKGROUND_COLOR,
+            }}
+          />
+        </TerminalFlex>
+        <Button
+          type="button"
+          onClick={openActions}
+          onMouseEnter={hoverActions}
+          onMouseLeave={hoverMessage}
+          style={{
+            display: "flex",
+            flexGrow: 1,
+            height: 1,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRight: "pill",
+            borderColor: actionBackgroundColor,
+            backgroundColor: actionBackgroundColor,
+            transition: "background-color 120ms ease-out, border-color 120ms ease-out",
+            color: "white",
+            cursor: "pointer",
+          }}
+        >
+          •••
+        </Button>
+      </TerminalFlex>
+    </TerminalFlex>
+  );
+}
+
 const MessageDisplayInner = ({
   item,
   trajectory,
@@ -2012,19 +2187,11 @@ function renderLlmIR(
     return null;
   }
   const _: "user" = item.role;
-  const textParts = item.content.filter((part: Content["content"][number]) => part.type === "text");
-  const imageParts = item.content.filter(
-    (part: Content["content"][number]) => part.type === "image",
-  );
+  const textParts = item.content.filter(part => part.type === "text");
+  const imageParts = item.content.filter(part => part.type === "image");
   const contentLines = textParts.flatMap(part => part.content.split(LINE_SPLIT_REGEX));
   return (
-    <TerminalFlex
-      style={{
-        flexDirection: "column",
-        marginTop: 1,
-        marginBottom: 1,
-      }}
-    >
+    <TerminalFlex style={{ flexDirection: "column" }}>
       <TerminalFlex
         style={{
           flexDirection: "row",
