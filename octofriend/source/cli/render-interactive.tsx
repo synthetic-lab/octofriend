@@ -3,6 +3,7 @@ import { render, type CreateRootOptions } from "paintcannon-react";
 import { KeyboardProvider } from "../hooks/use-keyboard.ts";
 import { ToastProvider } from "../components/toast.tsx";
 import { FontCapabilitiesProvider } from "../font-capabilities.tsx";
+import { ProgramStatusProvider } from "../program-status.tsx";
 import { FOREGROUND_COLOR } from "../theme.ts";
 import * as logger from "../logger.ts";
 
@@ -10,20 +11,24 @@ const INTERACTIVE_RENDER_OPTIONS = {
   alternateScreen: true,
   captureMouse: true,
   captureCtrlC: true,
+  programName: "octo",
 } satisfies CreateRootOptions;
 
 export async function renderInteractive(
   element: React.ReactNode,
-  options: { captureCtrlC: boolean },
+  options: { captureCtrlC: boolean; programStatus?: boolean },
 ) {
   logger.startBuffering();
   try {
-    const root = render(
+    const tree = (
       <FontCapabilitiesProvider>
         <ToastProvider>
           <KeyboardProvider>{element}</KeyboardProvider>
         </ToastProvider>
-      </FontCapabilitiesProvider>,
+      </FontCapabilitiesProvider>
+    );
+    const root = render(
+      options.programStatus ? <ProgramStatusProvider>{tree}</ProgramStatusProvider> : tree,
       {
         ...INTERACTIVE_RENDER_OPTIONS,
         captureCtrlC: options.captureCtrlC,

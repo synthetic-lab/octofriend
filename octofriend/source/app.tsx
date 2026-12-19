@@ -64,6 +64,7 @@ import {
   LiveTrajectory,
   PermissionUiState,
   inputFieldAvailable,
+  isActiveMode,
   userMessageContent,
   MAX_RETRY_COUNT,
 } from "./state.ts";
@@ -794,40 +795,12 @@ function useInputMode({
   return { inputMode, setVimMode, inputSubmitted };
 }
 
-type ActiveTrajectoryMode = Extract<
-  TrajectoryMode<typeof octoAgent>,
-  {
-    mode:
-      | "responding"
-      | "compacting"
-      | "autofix-json"
-      | "autofix-tool"
-      | "request-error-retrying"
-      | "tool-call"
-      | "running-tool";
-  }
->;
-
-function isActiveMode(
-  trajectoryMode: TrajectoryMode<typeof octoAgent>,
-): trajectoryMode is ActiveTrajectoryMode {
-  return (
-    trajectoryMode.mode === "responding" ||
-    trajectoryMode.mode === "compacting" ||
-    trajectoryMode.mode === "autofix-json" ||
-    trajectoryMode.mode === "autofix-tool" ||
-    trajectoryMode.mode === "request-error-retrying" ||
-    trajectoryMode.mode === "tool-call" ||
-    trajectoryMode.mode === "running-tool"
-  );
-}
-
 function isWorkingMode(
   trajectoryMode: TrajectoryMode<typeof octoAgent>,
   permissionUi: PermissionUiState,
 ): boolean {
   return (
-    isActiveMode(trajectoryMode) ||
+    isActiveMode(trajectoryMode.mode) ||
     (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
   );
 }
@@ -1012,7 +985,7 @@ function BottomBarContent({
     [query, permissionUi, trajectoryMode, setQuery, inputSubmitted],
   );
   if (
-    isActiveMode(trajectoryMode) ||
+    isActiveMode(trajectoryMode.mode) ||
     (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
   ) {
     return (

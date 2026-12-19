@@ -418,8 +418,10 @@ describe("boot and response mirror", () => {
   it("boots a session, runs a response, and persists history exactly once", async () => {
     const { session, protocolCalls } = await bootSession([plain("boot-assistant-marker")]);
 
+    expect(currentLive()!.liveMode.turnState).toBe("initial");
     await waitForNextTurn(() => respond("hello"));
 
+    expect(currentLive()!.liveMode.turnState).toBe("active");
     expect(historyRoles()).toEqual(["user", ...assistantSnapshot]);
     expect(protocolCalls.length).toBe(1);
     expect(protocolCalls[0].irs.map(m => m.role)).toEqual(["user"]);
@@ -446,6 +448,7 @@ describe("boot and response mirror", () => {
     const second = await bootSession([plain("second")]);
 
     expect(firstTrajectory.mode.mode).toBe("aborted");
+    expect(currentLive()!.liveMode.turnState).toBe("initial");
     expect(useAppStore.getState().isMenuOpen).toBe(false);
     expect(useAppStore.getState().history).toHaveLength(0);
     expect(useAppStore.getState().query).toBe("");
@@ -1005,6 +1008,7 @@ describe("permission gate mirror", () => {
       "tool-output",
       "tool-skip-output",
     ]);
+    expect(currentLive()!.liveMode.turnState).toBe("interrupted");
     expect(unansweredToolCallIds(useAppStore.getState().history)).toEqual([]);
   });
 

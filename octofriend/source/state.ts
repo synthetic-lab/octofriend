@@ -72,9 +72,12 @@ export type PermissionUiState =
   | { type: "prompt"; control: OctoPermissionControl }
   | { type: "awaiting-steering"; rejectionTx: RejectionTransaction };
 
+export type TurnState = "initial" | "active" | "interrupted";
+
 export type LiveMirror = {
   trajectoryMode: TrajectoryMode<typeof octoAgent>;
   permissionUi: PermissionUiState;
+  turnState: TurnState;
 };
 
 export type LiveTrajectory = {
@@ -163,6 +166,18 @@ export type UiState = {
   clearAttachedImages: () => void;
   setUnchained: (unchained: boolean) => void;
 };
+
+export function isActiveMode(mode: TrajectoryMode<typeof octoAgent>["mode"]) {
+  return (
+    mode === "responding" ||
+    mode === "compacting" ||
+    mode === "autofix-json" ||
+    mode === "autofix-tool" ||
+    mode === "request-error-retrying" ||
+    mode === "tool-call" ||
+    mode === "running-tool"
+  );
+}
 
 export function inputFieldAvailable(
   trajectoryMode: TrajectoryMode<typeof octoAgent>,
@@ -407,7 +422,14 @@ export const useAppStore = create<UiState>((set, get) => {
             return {
               sessionMode: {
                 ...state.sessionMode,
-                liveMode: { trajectoryMode: mode, permissionUi: { type: "idle" } },
+                liveMode: {
+                  trajectoryMode: mode,
+                  permissionUi: { type: "idle" },
+                  turnState:
+                    isActiveMode(mode.mode) || mode.mode === "tool-call-permission"
+                      ? "active"
+                      : state.sessionMode.liveMode.turnState,
+                },
               },
               inflightResponse: (() => {
                 // Children never alter inflight response state.
@@ -521,6 +543,19 @@ export const useAppStore = create<UiState>((set, get) => {
         },
         interrupted: ({ droppedSteering }) => {
           if (!isCurrent()) return;
+          set(state =>
+            state.sessionMode.mode !== "live"
+              ? {}
+              : {
+                  sessionMode: {
+                    ...state.sessionMode,
+                    liveMode: {
+                      ...state.sessionMode.liveMode,
+                      turnState: "interrupted",
+                    },
+                  },
+                },
+          );
           // Latch the rewind veto at the moment of interruption; the rewind fires when the
           // loop parks, and nothing later can re-arm it. Salvaged steering lands in the
           // draft below, which keeps the interrupted turn instead of rolling it back.
@@ -644,7 +679,11 @@ export const useAppStore = create<UiState>((set, get) => {
         config: args.config,
         transport: args.transport,
         trajectory,
-        liveMode: { trajectoryMode: trajectory.instance.mode, permissionUi: { type: "idle" } },
+        liveMode: {
+          trajectoryMode: trajectory.instance.mode,
+          permissionUi: { type: "idle" },
+          turnState: "initial",
+        },
       }),
       history: repairedHistory,
       modelOverride: args.modelOverride,
