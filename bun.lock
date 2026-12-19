@@ -60,8 +60,8 @@
         "libocto": "file:../libocto",
         "marked": "^16.2.0",
         "openai": "^5.9.0",
-        "paintcannon": "0.0.50",
-        "paintcannon-react": "0.0.50",
+        "paintcannon": "0.0.51",
+        "paintcannon-react": "0.0.51",
         "react": "^19.2.6",
         "shell-quote": "^1.12.0",
         "string-width": "^7.2.0",
@@ -232,17 +232,17 @@
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
 
-    "@syntheticlab/paintcannon-native-darwin-arm64": ["@syntheticlab/paintcannon-native-darwin-arm64@0.0.50", "", { "os": "darwin", "cpu": "arm64" }, "sha512-S0JPw7LBFStP4Mlm4SI4eaaNHtBvsowKXVRHk6Mhmj8KygltOhe1sZ7n0fvk8uB17KYKhQ8tGqPRluDJFDn8PA=="],
+    "@syntheticlab/paintcannon-native-darwin-arm64": ["@syntheticlab/paintcannon-native-darwin-arm64@0.0.51", "", { "os": "darwin", "cpu": "arm64" }, "sha512-H6Ej2gVABoGllC7cHDfrVA7vL2RfE02wDzmdKEGWRrj+74wC+cVeU7Z1AvqKh/4Tm2H/av92pyXcaaRrSuQCwg=="],
 
-    "@syntheticlab/paintcannon-native-darwin-x64": ["@syntheticlab/paintcannon-native-darwin-x64@0.0.50", "", { "os": "darwin", "cpu": "x64" }, "sha512-lo3kKwvMybGuXVXlGlQXHPuttSpus5JYEfLjXvWfEkyJH4KcYpn9enxGyjCzW8O9peJMtJCOV6GLUHcsU/CPkw=="],
+    "@syntheticlab/paintcannon-native-darwin-x64": ["@syntheticlab/paintcannon-native-darwin-x64@0.0.51", "", { "os": "darwin", "cpu": "x64" }, "sha512-gvrbzYUABQQtAcBeaXDXG8fyQX8wxctRh0G9zyehAzBd5k8eA5/mH+JKbJgLTRS8roaJpypNToER2H8gU5LJIA=="],
 
-    "@syntheticlab/paintcannon-native-linux-arm64-gnu": ["@syntheticlab/paintcannon-native-linux-arm64-gnu@0.0.50", "", { "os": "linux", "cpu": "arm64" }, "sha512-EV544WHvWyYBAQTT1B2qhpcJMVotw6Wsb6aGax0nxjs4Xa/h6sLqiXNvX7b64ncrCjpBZHR7vGmuuNx7qkpU1g=="],
+    "@syntheticlab/paintcannon-native-linux-arm64-gnu": ["@syntheticlab/paintcannon-native-linux-arm64-gnu@0.0.51", "", { "os": "linux", "cpu": "arm64" }, "sha512-0MEcs68b175BcpITm8Zz8TKFE6myf8HcUEXsm240Ngdt8ZQGQhfsQadEMd9Rt1ucc8trVgmNGBv7gh34jQrWtQ=="],
 
-    "@syntheticlab/paintcannon-native-linux-arm64-musl": ["@syntheticlab/paintcannon-native-linux-arm64-musl@0.0.50", "", { "os": "linux", "cpu": "arm64" }, "sha512-+B/V6EMtwb08DYoTQyVVVVSv62fGQLS9qR8ZrRe93E/s+BrQ16PBVxEf+Io2syg8LP3Yy21vU9fQRVrEKN8v0Q=="],
+    "@syntheticlab/paintcannon-native-linux-arm64-musl": ["@syntheticlab/paintcannon-native-linux-arm64-musl@0.0.51", "", { "os": "linux", "cpu": "arm64" }, "sha512-AEd1Symos93PcuYr/gZsXdHPZXHr8Y5dQYif4jEgv7gB9C7o0ZuCUM9K4k5qB55fGrhAJOxOF+A5/lJU9MZYbg=="],
 
-    "@syntheticlab/paintcannon-native-linux-x64-gnu": ["@syntheticlab/paintcannon-native-linux-x64-gnu@0.0.50", "", { "os": "linux", "cpu": "x64" }, "sha512-6czSYAr2SwvE+yTrk2XFEACgPogSCGXUA6BVLOngwDHxfxy+iBQS+iLfhcuWZJ2kMYI47mFkbPWkdzvmNM3DWA=="],
+    "@syntheticlab/paintcannon-native-linux-x64-gnu": ["@syntheticlab/paintcannon-native-linux-x64-gnu@0.0.51", "", { "os": "linux", "cpu": "x64" }, "sha512-r124FlXZLyHsbp1xm2C1+jghVykGtnYzSa4EYaTis2iF6rPnRyBhBVyxkBhlaJAq2nxiE0TTgIawQXBa7fM7QA=="],
 
-    "@syntheticlab/paintcannon-native-linux-x64-musl": ["@syntheticlab/paintcannon-native-linux-x64-musl@0.0.50", "", { "os": "linux", "cpu": "x64" }, "sha512-HdVgunKUuGQuxxGWRcbnyzOkuBvQoKB4dBUC3umf0ddaiPhdtp+EKzvXMxRD7UKDa/ccLdnH2Vl3bkCH2n9vkw=="],
+    "@syntheticlab/paintcannon-native-linux-x64-musl": ["@syntheticlab/paintcannon-native-linux-x64-musl@0.0.51", "", { "os": "linux", "cpu": "x64" }, "sha512-DHvc5Q0hPkK4dDAO6hGQobVRSNx++gchhDF8yvSCkim1pA1IONl+Lz7phI4icUWYQVvnowP4EBw+kwSTAe6/eg=="],
 
     "@types/esrecurse": ["@types/esrecurse@4.3.1", "", {}, "sha512-xJBAbDifo5hpffDBuHl0Y8ywswbiAp/Wi7Y/GtAgSlZyIABppyurxVueOPE8LUQOxdlgi6Zqce7uoEpqNTeiUw=="],
 
@@ -636,9 +636,9 @@
 
     "p-locate": ["p-locate@5.0.0", "", { "dependencies": { "p-limit": "^3.0.2" } }, "sha512-LaNjtRWUBY++zB5nE/NwcaoMylSPk+S+ZHNB1TzdbMJMny6dynpAGt7X/tl/QYq3TIeE6nxHppbo2LGymrG5Pw=="],
 
-    "paintcannon": ["paintcannon@0.0.50", "", { "dependencies": { "antipattern": "^0.0.7", "shell-quote": "^1.12.0" }, "optionalDependencies": { "@syntheticlab/paintcannon-native-darwin-arm64": "0.0.50", "@syntheticlab/paintcannon-native-darwin-x64": "0.0.50", "@syntheticlab/paintcannon-native-linux-arm64-gnu": "0.0.50", "@syntheticlab/paintcannon-native-linux-arm64-musl": "0.0.50", "@syntheticlab/paintcannon-native-linux-x64-gnu": "0.0.50", "@syntheticlab/paintcannon-native-linux-x64-musl": "0.0.50" } }, "sha512-9ay7DlZU5OvX7R8QTpXOECFTHNp/hPC5CUfQU6cKW+Bs/ewUDALaM9DtY7jfFD23XUisgQKjb5xMmfNWZecw1w=="],
+    "paintcannon": ["paintcannon@0.0.51", "", { "dependencies": { "antipattern": "^0.0.7", "shell-quote": "^1.12.0" }, "optionalDependencies": { "@syntheticlab/paintcannon-native-darwin-arm64": "0.0.51", "@syntheticlab/paintcannon-native-darwin-x64": "0.0.51", "@syntheticlab/paintcannon-native-linux-arm64-gnu": "0.0.51", "@syntheticlab/paintcannon-native-linux-arm64-musl": "0.0.51", "@syntheticlab/paintcannon-native-linux-x64-gnu": "0.0.51", "@syntheticlab/paintcannon-native-linux-x64-musl": "0.0.51" } }, "sha512-V12gSTCuupoUUs3yLcHjw06hM4ymC3ALhy/v+7GICKKRwG4U0BqUVvOKUHhkEPcHCZ9tHq0+WboYtZ2WdgJ/Kg=="],
 
-    "paintcannon-react": ["paintcannon-react@0.0.50", "", { "dependencies": { "react-reconciler": "^0.31.0", "scheduler": "^0.25.0" }, "peerDependencies": { "paintcannon": "^0.0.50", "react": "^19.0.0" } }, "sha512-LTNwIFDTGiNL+2orhEPa27FB0QwsOYkqD45laSTv3BCrP1q5unQkWaacfQbs5Mab5pjc54w5xbyfpRI5513wvA=="],
+    "paintcannon-react": ["paintcannon-react@0.0.51", "", { "dependencies": { "react-reconciler": "^0.31.0", "scheduler": "^0.25.0" }, "peerDependencies": { "paintcannon": "^0.0.51", "react": "^19.0.0" } }, "sha512-8dYPW3ZUB/M3qY2MlbgVB6s4PF9CXURSYBgU9SxSIgAM8ac7l1WrUPu/QSxDG6KBGQiYPPSz/9Lm/M2NcMRzlA=="],
 
     "parse-git-diff": ["parse-git-diff@0.0.19", "", {}, "sha512-oh3giwKzsPlOhekiDDyd/pfFKn04IZoTjEThquhfKigwiUHymiP/Tp6AN5nGIwXQdWuBTQvz9AaRdN5TBsJ8MA=="],
 
