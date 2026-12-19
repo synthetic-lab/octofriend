@@ -111,6 +111,9 @@ export function deleteSession(sessionId: string): boolean {
       .get();
     if (deletedSession == null) return false;
     const { treeId } = deletedSession;
+
+    // one tree may contain several sessions due to forking
+    // we only delete from the trees table if this tree has zero remaining sessions in it
     const remainingSessionInTree = tx
       .select({ id: sessions.id })
       .from(sessions)
