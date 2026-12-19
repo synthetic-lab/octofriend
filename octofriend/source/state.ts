@@ -167,31 +167,15 @@ export type UiState = {
   setUnchained: (unchained: boolean) => void;
 };
 
-export type ActiveTrajectoryMode = Extract<
-  TrajectoryMode<typeof octoAgent>,
-  {
-    mode:
-      | "responding"
-      | "compacting"
-      | "autofix-json"
-      | "autofix-tool"
-      | "request-error-retrying"
-      | "tool-call"
-      | "running-tool";
-  }
->;
-
-export function isActiveMode(
-  trajectoryMode: TrajectoryMode<typeof octoAgent>,
-): trajectoryMode is ActiveTrajectoryMode {
+export function isActiveMode(mode: TrajectoryMode<typeof octoAgent>["mode"]) {
   return (
-    trajectoryMode.mode === "responding" ||
-    trajectoryMode.mode === "compacting" ||
-    trajectoryMode.mode === "autofix-json" ||
-    trajectoryMode.mode === "autofix-tool" ||
-    trajectoryMode.mode === "request-error-retrying" ||
-    trajectoryMode.mode === "tool-call" ||
-    trajectoryMode.mode === "running-tool"
+    mode === "responding" ||
+    mode === "compacting" ||
+    mode === "autofix-json" ||
+    mode === "autofix-tool" ||
+    mode === "request-error-retrying" ||
+    mode === "tool-call" ||
+    mode === "running-tool"
   );
 }
 
@@ -442,7 +426,7 @@ export const useAppStore = create<UiState>((set, get) => {
                   trajectoryMode: mode,
                   permissionUi: { type: "idle" },
                   turnState:
-                    isActiveMode(mode) || mode.mode === "tool-call-permission"
+                    isActiveMode(mode.mode) || mode.mode === "tool-call-permission"
                       ? "active"
                       : state.sessionMode.liveMode.turnState,
                 },

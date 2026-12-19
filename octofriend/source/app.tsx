@@ -800,7 +800,7 @@ function isWorkingMode(
   permissionUi: PermissionUiState,
 ): boolean {
   return (
-    isActiveMode(trajectoryMode) ||
+    isActiveMode(trajectoryMode.mode) ||
     (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
   );
 }
@@ -985,7 +985,7 @@ function BottomBarContent({
     [query, permissionUi, trajectoryMode, setQuery, inputSubmitted],
   );
   if (
-    isActiveMode(trajectoryMode) ||
+    isActiveMode(trajectoryMode.mode) ||
     (trajectoryMode.mode === "tool-call-permission" && permissionUi.type === "idle")
   ) {
     return (
